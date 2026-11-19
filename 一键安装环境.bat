@@ -102,6 +102,18 @@ echo  ✓ Node.js 安装完成
 echo.
 echo  [3/3] 安装 Python 依赖（Flask / edge-tts / openai-whisper / deep-translator）...
 
+python -c "import requests, PIL, numpy" >nul 2>&1
+if errorlevel 1 (
+    pip install requests pillow numpy
+    if errorlevel 1 ( echo  [错误] 图片和视频依赖安装失败 & pause & exit /b 1 )
+)
+
+python -c "import dashscope" >nul 2>&1
+if errorlevel 1 (
+    pip install dashscope
+    if errorlevel 1 ( echo  [错误] 阿里云配音依赖安装失败 & pause & exit /b 1 )
+)
+
 python -c "import flask" >nul 2>&1
 if not errorlevel 1 (
     echo  ✓ Flask 已安装

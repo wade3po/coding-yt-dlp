@@ -249,7 +249,8 @@ def build_scene(lines_input, max_size, spec, trk_ratio, source='', log_fn=None,
                                  dtype=np.float32) / 255.0,
         }
 
-    return {"lines": result_lines, "source": source_data}
+    return {"lines": result_lines, "source": source_data,
+            "font_size": size, "text_lines": lines_input}
 
 def seg_alpha(kind, t, n_lines, scene_dur):
     if kind == "title":

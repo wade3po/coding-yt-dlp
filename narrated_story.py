@@ -1,0 +1,242 @@
+"""Narrated landscape video using Qwen-Audio-TTS word timestamps."""
+import difflib
+import os
+import re
+import subprocess
+import tempfile
+from datetime import datetime
+from PIL import ImageFont
+
+from gen_text_video import load_font, FONT_SPEC, _measure
+
+WS_URL = 'wss://llm-nz5hf6ldn2in7hr4.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference'
+MODEL = 'qwen-audio-3.1-tts-flash'
+VOICE = 'longanlingxin_v3.1'
+VOICES = {'xieshurou_v3.1', 'yeqinghe_v3.1', 'longanlingxin_v3.1', 'longanhuan_v3.1', 'xunanchuan_v3.1'}
+DEFAULT_INSTRUCTION = '请像日常交流一样自然、柔和地讲述，语句连贯，停顿符合语义，避免播音腔和刻意拖长。'
+
+
+def get_api_key(provided=''):
+    """Read the key without changing global process environment or logging it."""
+    key = (provided or os.environ.get('DASHSCOPE_API_KEY', '')).strip()
+    if key:
+        return key
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.env')
+    if os.path.isfile(env_path):
+        with open(env_path, encoding='utf-8-sig') as env:
+            for line in env:
+                line = line.strip()
+                if line.startswith('DASHSCOPE_API_KEY='):
+                    return line.split('=', 1)[1].strip().strip('"\'')
+    return ''
+
+
+def _extract_words(events):
+    words = []
+    def visit(obj):
+        if isinstance(obj, dict):
+            if 'words' in obj and isinstance(obj['words'], list):
+                for word in obj['words']:
+                    if isinstance(word, dict):
+                        text = word.get('text') or word.get('word')
+                        begin, end = word.get('begin_time'), word.get('end_time')
+                        if text and isinstance(begin, (int, float)) and isinstance(end, (int, float)):
+                            words.append((str(text), begin / 1000, end / 1000))
+            else:
+                for value in obj.values():
+                    visit(value)
+        elif isinstance(obj, list):
+            for value in obj:
+                visit(value)
+    visit(events)
+    return sorted(set(words), key=lambda item: (item[1], item[2], item[0]))
+
+
+def synthesize_story(text, api_key, audio_path, instruction, voice=VOICE):
+    try:
+        import dashscope
+    except ImportError as exc:
+        raise RuntimeError('缺少依赖，请运行 pip install dashscope') from exc
+    key = get_api_key(api_key)
+    if not key:
+        raise ValueError('请在项目 .env 文件中填写 DASHSCOPE_API_KEY')
+    if voice not in VOICES:
+        raise ValueError('无效的配音音色')
+    events = []
+    client = dashscope.Client(api_key=key, region='cn-beijing')
+    with client.audio.tts.connect(model=MODEL, voice=voice, ws_url=WS_URL,
+                                  parameters={'word_timestamp_enabled': True,
+                                              'instruction': instruction}) as session:
+        session.send_text(text)
+        session.stop()
+        with open(audio_path, 'wb') as audio:
+            for event in session.events():
+                if isinstance(event, bytes):
+                    audio.write(event)
+                else:
+                    events.append(event)
+    if not os.path.isfile(audio_path) or os.path.getsize(audio_path) == 0:
+        raise RuntimeError('配音服务未返回音频')
+    words = _extract_words(events)
+    if not words:
+        raise RuntimeError('配音服务没有返回字级时间戳，请检查音色和服务配置')
+    return words
+
+
+def _is_readable(ch):
+    return ch.isalnum()
+
+
+def align_text(text, words):
+    chars, times = [], []
+    for word, start, end in words:
+        clean = [c for c in word if _is_readable(c)]
+        for i, char in enumerate(clean):
+            chars.append(char)
+            times.append((start + (end-start)*i/len(clean), start + (end-start)*(i+1)/len(clean)))
+    expected = [(i, c) for i, c in enumerate(text) if _is_readable(c)]
+    matcher = difflib.SequenceMatcher(a=[c for _, c in expected], b=chars, autojunk=False)
+    matched = {}
+    for a, b, length in matcher.get_matching_blocks():
+        for i in range(length):
+            matched[expected[a+i][0]] = times[b+i]
+    if not expected or len(matched) / len(expected) < 0.85:
+        raise RuntimeError('语音时间戳与文案匹配不足，无法可靠同步文字')
+    return matched
+
+
+def _ass_time(seconds):
+    cs = max(0, round(seconds * 100))
+    return f'{cs//360000}:{cs//6000%60:02d}:{cs//100%60:02d}.{cs%100:02d}'
+
+
+def _escape(text):
+    return text.replace('\\', '／').replace('{', '｛').replace('}', '｝').replace('\n', ' ')
+
+
+def _subtitle_ranges(text, max_chars=22):
+    """Keep short sentences intact; break long ones at natural punctuation."""
+    ranges = []
+    for match in re.finditer(r'[^。！？!?；;]+[。！？!?；;]*', text):
+        begin, end = match.span()
+        while begin < end:
+            while begin < end and text[begin].isspace():
+                begin += 1
+            if end - begin <= max_chars:
+                stop = end
+            else:
+                target = begin + max_chars
+                candidates = [i + 1 for i in range(begin + 7, target) if text[i] in '，,、：:']
+                stop = candidates[-1] if candidates else target
+            visible_end = stop
+            while visible_end > begin and (text[visible_end-1].isspace() or text[visible_end-1] in '，,。！？!?；;、：:'):
+                visible_end -= 1
+            if visible_end > begin:
+                ranges.append((begin, visible_end, stop))
+            begin = stop
+    return ranges
+
+
+def build_subtitles(text, matches, duration, path, width=1920, height=1080, color='white'):
+    sentences = _subtitle_ranges(text)
+    font_size = max(26, int(height * 0.058))
+    try:
+        font = ImageFont.truetype(r'C:\Windows\Fonts\msyhbd.ttc', font_size)
+    except OSError:
+        font, _ = load_font(font_size, FONT_SPEC)
+    font_name = font.getname()[0]
+    track = font_size * 0.012
+    rgb = '&H00B9E7FF' if color == 'gold' else '&H00F8FCFC'
+    header = f'''[Script Info]\nScriptType: v4.00+\nPlayResX: {width}\nPlayResY: {height}\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Text,{font_name},{font_size},{rgb},{rgb},&H30000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.5,1,7,0,0,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
+    events, timeline = [], []
+    for si, (begin, end, original_end) in enumerate(sentences):
+        indices = [idx for idx in range(begin, end) if idx in matches]
+        if not indices:
+            continue
+        first = matches[indices[0]][0]
+        following = next((matches[idx][0] for idx in sorted(matches) if idx >= original_end), duration + 0.6)
+        # The next subtitle starts 0.45 seconds before its speech; end this
+        # one at the same point so the two lines do not overlap on screen.
+        scene_end = max(max(0.0, first - 0.45) + 0.1, following - 0.45)
+        timeline.append({'start': max(0, first-0.45), 'end': scene_end, 'text': text[begin:end]})
+        lines, current = [], []
+        for j in range(begin, end):
+            ch = text[j]
+            if ch.isspace():
+                continue
+            if current and _measure(''.join(c for _, c in current) + ch, font, track) > width * 0.84:
+                lines.append(current); current = []
+            current.append((j, ch))
+        if current:
+            lines.append(current)
+        top = height - height * 0.12 - len(lines) * font_size * 1.25
+        previous_time = max(0.0, first - 0.45)
+        for row, line in enumerate(lines):
+            line_width = _measure(''.join(c for _, c in line), font, track)
+            x = (width - line_width) / 2
+            for index, ch in line:
+                if index in matches:
+                    previous_time = max(0.0, matches[index][0] - 0.45)
+                start = min(previous_time, scene_end - 0.05)
+                tag = r'{\an7\pos(' + f'{round(x)},{round(top + row * font_size * 1.25)}' + r')\fad(420,220)}'
+                events.append(f'Dialogue: 0,{_ass_time(start)},{_ass_time(scene_end)},Text,,0,0,0,,{tag}{_escape(ch)}')
+                x += font.getlength(ch) + track
+    with open(path, 'w', encoding='utf-8-sig') as f:
+        f.write(header + '\n'.join(events) + '\n')
+    return timeline
+
+
+def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=True,
+                   color='gold', instruction=DEFAULT_INSTRUCTION, voice=VOICE, log=print):
+    from voiced_text_video import _duration
+    text = ' '.join(text.split())
+    if not text:
+        raise ValueError('请填写文案')
+    os.makedirs(out_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='story_video_') as work:
+        audio = os.path.join(work, 'voice.mp3')
+        log('🎙 正在使用阿里云配音，整段文案会一次提交')
+        words = synthesize_story(text, api_key, audio, instruction, voice)
+        duration = _duration(audio, ffmpeg)
+        matches = align_text(text, words)
+        subtitle = os.path.join(work, 'story.ass')
+        timeline = build_subtitles(text, matches, duration, subtitle, color=color)
+        total = duration + 0.6
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        safe = re.sub(r'[^\w\u4e00-\u9fff]', '_', text[:22]) or '配音视频'
+        output = os.path.join(out_dir, f'{safe}_配音_{stamp}.mp4')
+        if auto_images:
+            from landscape_images import download_landscapes
+            image_dir = os.path.join(out_dir, '风景图片', f'{safe}_{stamp}')
+            log('🖼️ 正在下载风景图片')
+            backgrounds = download_landscapes(timeline, total, image_dir, log)
+        else:
+            backgrounds = [(0, total, image)]
+        cmd = [ffmpeg, '-y', '-v', 'error']
+        for _, _, bg in backgrounds:
+            cmd += ['-loop', '1', '-framerate', '30', '-i', os.path.abspath(bg)]
+        cmd += ['-i', audio]
+        if music:
+            cmd += ['-stream_loop', '-1', '-i', os.path.abspath(music)]
+        filters = ['[0:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,format=rgba[bg0]']
+        for i, (start, _, _) in enumerate(backgrounds[1:], 1):
+            filters.append(f'[{i}:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,format=rgba,fade=t=in:st={start:.3f}:d=0.7:alpha=1[im{i}]')
+            filters.append(f"[bg{i-1}][im{i}]overlay=0:0:enable='gte(t,{start:.3f})'[bg{i}]")
+        filters.append(f"[bg{len(backgrounds)-1}]format=yuv420p,eq=saturation=0.85,drawbox=x=0:y=0:w=iw:h=ih:color=black@0.25:t=fill,ass=story.ass[v]")
+        audio_idx = len(backgrounds)
+        if music:
+            filters.append(f'[{audio_idx}:a]volume=0.85[voice]')
+            filters.append(f'[{audio_idx+1}:a]volume=0.08,afade=t=out:st={max(0,total-1):.3f}:d=1[music]')
+            filters.append('[voice][music]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]')
+        else:
+            filters.append(f'[{audio_idx}:a]anull[a]')
+        cmd += ['-filter_complex', ';'.join(filters), '-map', '[v]', '-map', '[a]', '-t', f'{total:.3f}',
+                '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p',
+                '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', os.path.abspath(output)]
+        log('🎬 正在合成逐字文字与风景')
+        proc = subprocess.run(cmd, capture_output=True, cwd=work)
+        if proc.returncode:
+            if os.path.exists(output):
+                os.remove(output)
+            raise RuntimeError('视频合成失败：' + proc.stderr.decode('utf-8', 'replace')[-1200:])
+        return output

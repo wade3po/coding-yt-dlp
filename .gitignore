@@ -14,6 +14,9 @@ downloads/
 # cookies（包含登录信息，不提交）
 cookies.txt
 platform_cookies/
+.env
+.env.*
+!.env.example
 
 # 临时文件
 _tmp_frames/

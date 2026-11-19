@@ -6,7 +6,7 @@ import uuid
 import tempfile
 import shutil
 from datetime import datetime
-from flask import Flask, request, jsonify, send_from_directory, Response, stream_with_context
+from flask import Flask, request, jsonify, send_from_directory, Response, stream_with_context, send_file
 
 app = Flask(__name__, static_folder='static')
 
@@ -2544,6 +2544,82 @@ def textvideo_task(task_id):
     if not task:
         return jsonify({'error': '任务不存在'}), 404
     return jsonify(task)
+
+
+@app.route('/api/voiced-video/assets')
+def voiced_video_assets():
+    directory = request.args.get('dir', '').strip() or TEXTVIDEO_DIR
+    if not os.path.isdir(directory):
+        return jsonify({'error': '素材目录不存在'}), 400
+    files = [f for f in sorted(os.listdir(directory)) if os.path.isfile(os.path.join(directory, f))]
+    return jsonify({'dir': directory,
+                    'images': [{'name': f, 'path': os.path.join(directory, f)} for f in files if f.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))],
+                    'music': [{'name': f, 'path': os.path.join(directory, f)} for f in files if f.lower().endswith(_MUSIC_EXTS)]})
+
+
+@app.route('/api/voiced-video/preview', methods=['POST'])
+def voiced_video_preview():
+    from io import BytesIO
+    from narrated_story import synthesize_story, get_api_key, VOICES, VOICE, DEFAULT_INSTRUCTION
+    data = request.get_json() or {}
+    text = str(data.get('text', '')).strip()[:100] or '生活不必着急，慢慢走，也能看到沿途的风景。'
+    key = get_api_key(str(data.get('api_key', '')).strip())
+    voice = data.get('voice', VOICE)
+    if voice not in VOICES:
+        return jsonify({'error': '无效的配音音色'}), 400
+    if not key:
+        return jsonify({'error': '请在项目 .env 文件中填写 DASHSCOPE_API_KEY'}), 400
+    try:
+        with tempfile.TemporaryDirectory(prefix='voice_preview_') as directory:
+            path = os.path.join(directory, 'preview.mp3')
+            synthesize_story(text, key, path, str(data.get('instruction', '')).strip() or DEFAULT_INSTRUCTION, voice)
+            with open(path, 'rb') as audio:
+                content = BytesIO(audio.read())
+        return send_file(content, mimetype='audio/mpeg')
+    except Exception as exc:
+        return jsonify({'error': '试听失败：' + str(exc).replace(key, '[密钥已隐藏]')}), 502
+
+
+@app.route('/api/voiced-video/generate', methods=['POST'])
+def voiced_video_generate():
+    from narrated_story import generate_story, get_api_key, VOICES, VOICE, DEFAULT_INSTRUCTION
+    data = request.get_json() or {}
+    text = str(data.get('text', '')).strip()
+    image_path, music = data.get('image', ''), data.get('music', '')
+    key = get_api_key(str(data.get('api_key', '')).strip())
+    instruction = str(data.get('instruction', '')).strip() or DEFAULT_INSTRUCTION
+    voice = data.get('voice', VOICE)
+    auto_images = data.get('auto_images', False) is True
+    text_color = data.get('text_color', 'gold')
+    if not text:
+        return jsonify({'error': '请填写文案'}), 400
+    if not key:
+        return jsonify({'error': '请在项目 .env 文件中填写 DASHSCOPE_API_KEY'}), 400
+    if voice not in VOICES:
+        return jsonify({'error': '无效的配音音色'}), 400
+    if text_color not in ('white', 'gold'):
+        return jsonify({'error': '无效的文字颜色'}), 400
+    if not auto_images and (not os.path.isfile(image_path) or not image_path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))):
+        return jsonify({'error': '请选择有效的背景图片'}), 400
+    if music and (not os.path.isfile(music) or not music.lower().endswith(_MUSIC_EXTS)):
+        return jsonify({'error': '背景音乐文件不存在'}), 400
+    out_dir = data.get('out_dir', '').strip() or os.path.join(get_download_dir(), '配音文字视频')
+    task_id = str(uuid.uuid4())
+    task = tv_tasks[task_id] = {'status': 'pending', 'logs': [], 'output': ''}
+
+    def run():
+        task['status'] = 'running'
+        try:
+            task['output'] = generate_story(text, key, image_path, music, out_dir, FFMPEG,
+                                            auto_images=auto_images, color=text_color,
+                                            instruction=instruction, voice=voice, log=task['logs'].append)
+            task['logs'].append('✅ 生成完成：' + task['output'])
+            task['status'] = 'done'
+        except Exception as exc:
+            task['logs'].append('❌ ' + str(exc).replace(key, '[密钥已隐藏]'))
+            task['status'] = 'error'
+    threading.Thread(target=run, daemon=True).start()
+    return jsonify({'task_id': task_id})
 
 
 if __name__ == '__main__':

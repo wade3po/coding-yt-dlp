@@ -783,6 +783,9 @@
           <div class="nav-item" onclick="nav('textvideo', this)">
             <span class="nav-icon">✍️</span> 文字视频
           </div>
+          <div class="nav-item" onclick="nav('voicedvideo', this)">
+            <span class="nav-icon">🎙️</span> 配音文字视频
+          </div>
           <div class="nav-item" onclick="nav('settings', this)">
             <span class="nav-icon">⚙</span> 设置
           </div>
@@ -2300,6 +2303,49 @@
           </div>
         </div>
 
+        <div class="page" id="page-voicedvideo">
+          <div class="page-title">🎙️ 配音文字视频</div>
+          <p style="font-size:13px;color:var(--text2);margin-bottom:16px">输入一整段文案，阿里云配音后按句切换文字，文字跟随配音逐字出现。</p>
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
+            <div style="width:300px;flex-shrink:0;display:flex;flex-direction:column;gap:12px">
+              <div class="card">
+                <div class="card-title">素材文件夹</div>
+                <input class="url-input" id="vv-dir" placeholder="留空使用默认素材目录" style="height:38px;font-size:12px">
+                <button class="btn btn-outline btn-sm" onclick="vvLoadAssets()" style="margin-top:8px">扫描图片和音乐</button>
+              </div>
+              <div class="card">
+                <div class="card-title">背景图片</div>
+                <select class="url-input" id="vv-image-mode" onchange="vvImageMode()" style="height:40px;font-size:12px"><option value="auto">自动搜索风景图片</option><option value="local">使用本地图片</option></select>
+                <p id="vv-auto-hint" style="font-size:11px;color:var(--text3);margin:8px 0">根据文案关键词搜索 Unsplash，按总时长每约 6–8 秒切换；图片和来源信息保存在输出目录。</p>
+                <div id="vv-local-wrap" style="display:none;margin-top:8px">
+                <select class="url-input" id="vv-image" style="height:40px;font-size:12px"><option value="">请选择图片</option></select>
+                </div>
+                <div class="card-title" style="margin-top:14px">背景音乐</div>
+                <select class="url-input" id="vv-music" style="height:40px;font-size:12px"><option value="">不加音乐</option></select>
+                <div class="card-title" style="margin-top:14px">文字颜色</div>
+                <select class="url-input" id="vv-color" style="height:40px;font-size:12px"><option value="gold">柔和浅金（推荐）</option><option value="white">暖白色</option></select>
+              </div>
+              <div class="card">
+                <div class="card-title">阿里云配音</div>
+                <div style="font-size:12px;color:var(--text2);margin-bottom:8px">千问语音 3.1</div>
+                <select class="url-input" id="vv-voice" style="height:40px;font-size:12px"><option value="longanlingxin_v3.1">龙安灵心 · 女声</option><option value="xieshurou_v3.1">谢舒柔 · 柔和自然</option><option value="yeqinghe_v3.1">叶清禾 · 亲切温柔</option><option value="longanhuan_v3.1">龙安欢 · 活泼</option><option value="xunanchuan_v3.1">许南川 · 男声</option></select>
+                <p style="font-size:11px;color:var(--text3);margin:8px 0">API Key 从项目目录的 .env 文件读取。</p>
+                <div class="card-title" style="margin-top:14px">朗读要求</div>
+                <textarea class="url-input" id="vv-instruction" style="height:76px;font-size:12px;resize:vertical;font-family:inherit">请像日常交流一样自然、柔和地讲述，语句连贯，停顿符合语义，避免播音腔和刻意拖长。</textarea>
+                <p style="font-size:11px;color:var(--text3);margin-top:8px">调用可能使用百炼额度。</p>
+                <button class="btn btn-outline btn-sm" id="vv-preview-btn" onclick="vvPreview()" style="margin-top:8px">▶ 试听文案开头</button>
+                <audio id="vv-preview-audio" controls style="display:none;width:100%;margin-top:8px"></audio>
+              </div>
+              <div class="card"><div class="card-title">输出目录</div><input class="url-input" id="vv-outdir" placeholder="留空保存到下载目录" style="height:38px;font-size:12px"></div>
+              <button class="btn btn-primary" id="vv-generate" onclick="vvGenerate()">🎬 开始生成</button>
+            </div>
+            <div style="flex:1;min-width:280px;display:flex;flex-direction:column;gap:12px">
+              <div class="card"><div class="card-title">文案 <span style="font-size:11px;color:var(--text3);font-weight:400">直接粘贴整段文字，按句号、问号、叹号或分号切换画面文字</span></div><textarea class="url-input" id="vv-text" placeholder="输入完整文案" style="width:100%;min-height:260px;resize:vertical;line-height:1.7;font-family:inherit"></textarea></div>
+              <div class="card" id="vv-result" style="display:none"><div class="card-title" id="vv-status">生成中…</div><div id="vv-log" style="white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:280px;overflow:auto"></div></div>
+            </div>
+          </div>
+        </div>
+
         <!-- ── TextVideo ── -->
         <div class="page" id="page-textvideo">
           <div class="page-title">✍️ 文字视频</div>
@@ -2449,7 +2495,13 @@
           const outEl = document.getElementById('tv-outdir');
           if (outEl && outdir) outEl.value = outdir;
           tvLoadAssets();
-        }        if (page === "publish") {
+        }
+        if (page === "voicedvideo") {
+          document.getElementById('vv-dir').value = localStorage.getItem('vv_dir') || '';
+          document.getElementById('vv-outdir').value = localStorage.getItem('vv_outdir') || '';
+          vvLoadAssets();
+        }
+        if (page === "publish") {
           loadPublishStatus();
           loadPubFiles();
         }
@@ -4704,6 +4756,75 @@
           }
         } catch(e) { /* ignore */ }
       }, 1500);
+    }
+
+    async function vvLoadAssets() {
+      const dir = document.getElementById('vv-dir').value.trim();
+      localStorage.setItem('vv_dir', dir);
+      try {
+        const res = await fetch('/api/voiced-video/assets?dir=' + encodeURIComponent(dir));
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '扫描失败');
+        for (const [id, items, placeholder] of [['vv-image', data.images, '请选择图片'], ['vv-music', data.music, '不加音乐']]) {
+          const select = document.getElementById(id);
+          const previous = select.value;
+          select.replaceChildren(new Option(placeholder, ''));
+          for (const item of items) select.add(new Option(item.name, item.path));
+          select.value = [...select.options].some(o => o.value === previous) ? previous : '';
+        }
+        if (!data.images.length && document.getElementById('vv-image-mode').value === 'local') toast('素材目录没有图片，请放入风景图片或更换目录', 'err');
+      } catch (err) { toast(err.message, 'err'); }
+    }
+
+    function vvImageMode() {
+      const local = document.getElementById('vv-image-mode').value === 'local';
+      document.getElementById('vv-local-wrap').style.display = local ? 'block' : 'none';
+      document.getElementById('vv-auto-hint').style.display = local ? 'none' : 'block';
+    }
+
+    async function vvPreview() {
+      const btn = document.getElementById('vv-preview-btn');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/voiced-video/preview', {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({text:document.getElementById('vv-text').value.trim(), voice:document.getElementById('vv-voice').value, instruction:document.getElementById('vv-instruction').value.trim()})});
+        if (!res.ok) { const d = await res.json(); throw new Error(d.error || '试听失败'); }
+        const player = document.getElementById('vv-preview-audio');
+        if (player.dataset.blobUrl) URL.revokeObjectURL(player.dataset.blobUrl);
+        player.dataset.blobUrl = URL.createObjectURL(await res.blob());
+        player.src = player.dataset.blobUrl; player.style.display = 'block';
+        await player.play();
+      } catch (err) { toast(err.message, 'err'); }
+      finally { btn.disabled = false; }
+    }
+
+    async function vvGenerate() {
+      const value = id => document.getElementById(id).value.trim();
+      const payload = {text:value('vv-text'), image:value('vv-image'),
+                       music:value('vv-music'), voice:value('vv-voice'), instruction:value('vv-instruction'), out_dir:value('vv-outdir'),
+                       auto_images:value('vv-image-mode') === 'auto', text_color:value('vv-color')};
+      if (!payload.text || (!payload.auto_images && !payload.image)) { toast('请填写文案并选择背景图片', 'err'); return; }
+      localStorage.setItem('vv_outdir', payload.out_dir);
+      const btn = document.getElementById('vv-generate'), log = document.getElementById('vv-log');
+      const status = document.getElementById('vv-status');
+      document.getElementById('vv-result').style.display = 'block';
+      btn.disabled = true; log.textContent = ''; status.textContent = '⚙️ 生成中…';
+      try {
+        const res = await fetch('/api/voiced-video/generate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '启动失败');
+        while (true) {
+          await new Promise(resolve => setTimeout(resolve, 1200));
+          const result = await (await fetch('/api/textvideo/task/' + data.task_id)).json();
+          log.textContent = (result.logs || []).join('\n');
+          log.scrollTop = log.scrollHeight;
+          if (result.status === 'done' || result.status === 'error') {
+            status.textContent = result.status === 'done' ? '✅ 生成完成' : '❌ 生成失败';
+            break;
+          }
+        }
+      } catch (err) { status.textContent = '❌ 生成失败'; log.textContent += '\n' + err.message; }
+      finally { btn.disabled = false; }
     }
 
     // ── 文字视频 TextVideo ────────────────────────────────────────────────────
