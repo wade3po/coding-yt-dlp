@@ -1,9 +1,13 @@
 """Narrated landscape video using Qwen-Audio-TTS word timestamps."""
 import difflib
+import json
 import os
 import re
+import shutil
 import subprocess
-import tempfile
+import sys
+import uuid
+from contextlib import contextmanager
 from datetime import datetime
 from PIL import ImageFont
 
@@ -14,6 +18,41 @@ MODEL = 'qwen-audio-3.1-tts-flash'
 VOICE = 'longanlingxin_v3.1'
 VOICES = {'xieshurou_v3.1', 'yeqinghe_v3.1', 'longanlingxin_v3.1', 'longanhuan_v3.1', 'xunanchuan_v3.1'}
 DEFAULT_INSTRUCTION = '请像日常交流一样自然、柔和地讲述，语句连贯，停顿符合语义，避免播音腔和刻意拖长。'
+
+
+def custom_voices():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'voice_profiles.json')
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, encoding='utf-8') as f:
+            profiles = json.load(f)
+        if not isinstance(profiles, list):
+            return []
+        return [{'name': p['name'], 'voice_id': p['voice_id'],
+                 'instruction': p.get('instruction', '') if isinstance(p.get('instruction', ''), str) else ''}
+                for p in profiles if isinstance(p, dict) and p.get('model') == MODEL
+                and isinstance(p.get('name'), str) and p['name'].strip()
+                and isinstance(p.get('voice_id'), str) and p['voice_id'].strip()]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def is_valid_voice(voice):
+    return voice in VOICES or any(profile['voice_id'] == voice for profile in custom_voices())
+
+
+@contextmanager
+def story_workdir():
+    """Keep temporary voice files inside the writable project directory."""
+    parent = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.story_work')
+    os.makedirs(parent, exist_ok=True)
+    work = os.path.join(parent, uuid.uuid4().hex)
+    os.mkdir(work)
+    try:
+        yield work
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def get_api_key(provided=''):
@@ -60,13 +99,15 @@ def synthesize_story(text, api_key, audio_path, instruction, voice=VOICE):
     key = get_api_key(api_key)
     if not key:
         raise ValueError('请在项目 .env 文件中填写 DASHSCOPE_API_KEY')
-    if voice not in VOICES:
+    if not is_valid_voice(voice):
         raise ValueError('无效的配音音色')
     events = []
     client = dashscope.Client(api_key=key, region='cn-beijing')
+    parameters = {'word_timestamp_enabled': True}
+    if instruction:
+        parameters['instruction'] = instruction
     with client.audio.tts.connect(model=MODEL, voice=voice, ws_url=WS_URL,
-                                  parameters={'word_timestamp_enabled': True,
-                                              'instruction': instruction}) as session:
+                                  parameters=parameters) as session:
         session.send_text(text)
         session.stop()
         with open(audio_path, 'wb') as audio:
@@ -186,25 +227,121 @@ def build_subtitles(text, matches, duration, path, width=1920, height=1080, colo
     return timeline
 
 
+def normalize_subtitle_timeline(timeline, duration):
+    """Keep sentence order while resolving overlapping or coincident starts."""
+    result = []
+    for item in timeline:
+        start = max(0.0, min(float(item['start']), duration))
+        end = max(start, min(float(item['end']), duration))
+        text = item['text'].strip()
+        if not text:
+            continue
+        if result and start - result[-1]['start'] < 0.02:
+            previous = result[-1]
+            previous['text'] += '，' + text
+            previous['end'] = max(previous['end'], end)
+            continue
+        if start >= duration:
+            if result:
+                result[-1]['text'] += '，' + text
+            continue
+        if result:
+            result[-1]['end'] = min(result[-1]['end'], start)
+        result.append({'start': start, 'end': max(end, min(start + 0.02, duration)), 'text': text})
+    if not result:
+        raise RuntimeError('未能生成与配音对齐的字幕，请检查文案和配音')
+    return result
+
+
+def build_line_timeline(text, matches, duration):
+    """Make one subtitle per nonempty input line, timed to its spoken characters."""
+    lines = []
+    offset = 0
+    for part in text.splitlines(keepends=True):
+        line = part.strip()
+        if line:
+            indices = [i for i in range(offset, offset + len(part)) if i in matches]
+            if not indices:
+                raise RuntimeError(f'字幕无法与配音对齐：{line[:30]}')
+            lines.append((line, max(0.0, matches[indices[0]][0])))
+        offset += len(part)
+    if not lines:
+        raise ValueError('主题和内容不能为空')
+    # ASS uses centiseconds; keep each supplied line distinct even if the
+    # speech service gives adjacent lines identical timestamps.
+    limit = int(duration * 100)
+    starts = []
+    for _, start in lines:
+        starts.append(max(round(start * 100), starts[-1] + 1 if starts else 0))
+    if starts[-1] >= limit:
+        raise RuntimeError('配音时间不足以逐行显示字幕，请重试配音')
+    return [{'text': line, 'start': start / 100,
+             'end': (starts[i + 1] if i + 1 < len(starts) else limit) / 100}
+            for i, ((line, _), start) in enumerate(zip(lines, starts))]
+
+
 def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=True,
-                   color='gold', instruction=DEFAULT_INSTRUCTION, voice=VOICE, log=print):
+                   color='gold', instruction=DEFAULT_INSTRUCTION, voice=VOICE, log=print,
+                   landscape_images=None, source='', line_subtitles=False,
+                   hook_length=None, cover=None, transition=None):
     from voiced_text_video import _duration
-    text = ' '.join(text.split())
+    text = text.strip() if line_subtitles else ' '.join(text.split())
     if not text:
         raise ValueError('请填写文案')
     os.makedirs(out_dir, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='story_video_') as work:
+    with story_workdir() as work:
         audio = os.path.join(work, 'voice.mp3')
         log('🎙 正在使用阿里云配音，整段文案会一次提交')
         words = synthesize_story(text, api_key, audio, instruction, voice)
         duration = _duration(audio, ffmpeg)
         matches = align_text(text, words)
         subtitle = os.path.join(work, 'story.ass')
-        timeline = build_subtitles(text, matches, duration, subtitle, color=color)
         total = duration + 0.6
+        timeline = (build_line_timeline(text, matches, total) if line_subtitles
+                    else build_subtitles(text, matches, duration, subtitle, color=color))
         stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        safe = re.sub(r'[^\w\u4e00-\u9fff]', '_', text[:22]) or '配音视频'
+        safe = re.sub(r'[^\w\u4e00-\u9fff]', '_', (source or text)[:22]) or '配音视频'
         output = os.path.join(out_dir, f'{safe}_配音_{stamp}.mp4')
+        if landscape_images:
+            if not line_subtitles:
+                timeline = normalize_subtitle_timeline(timeline, total)
+            insertion = None
+            if cover and transition:
+                if hook_length is None:
+                    raise ValueError('缺少主题与正文的分界')
+                before = [times[1] for pos, times in matches.items() if pos < hook_length]
+                after = [times[0] for pos, times in matches.items() if pos > hook_length]
+                if not before or not after:
+                    raise RuntimeError('无法确定主题和正文的配音分界，请重试配音')
+                theme_end, body_start = max(before), min(after)
+                if theme_end > body_start:
+                    raise RuntimeError('主题和正文配音时间重叠，请重试配音')
+                insertion = (theme_end + body_start) / 2
+                for subtitle in timeline:
+                    if subtitle['start'] < insertion < subtitle['end']:
+                        subtitle['end'] = insertion
+            renderer = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                    'skills', 'landscape-reading-video', 'scripts', 'render.py')
+            config = {'title': source, 'voice': os.path.abspath(audio),
+                      'images': [os.path.abspath(p) for p in landscape_images],
+                      'subtitles': timeline, 'output': os.path.abspath(output),
+                      'ffmpeg': os.path.abspath(ffmpeg), 'duration': total, 'color': color}
+            if insertion is not None:
+                config.update({'transition': os.path.abspath(transition),
+                               'cover': os.path.abspath(cover), 'insert_at': insertion})
+                log('📚 主题后插入书籍转场及当前封面（2秒）')
+            if music:
+                config['music'] = os.path.abspath(music)
+            config_path = os.path.join(work, 'landscape.json')
+            with open(config_path, 'w', encoding='utf-8') as f:
+                json.dump(config, f, ensure_ascii=False)
+            log(f'🌿 使用所选风格中的 {len(landscape_images)} 张图片生成竖屏视频')
+            env = os.environ.copy()
+            env['PYTHONUTF8'] = '1'
+            proc = subprocess.run([sys.executable, renderer, config_path], capture_output=True, env=env)
+            if proc.returncode:
+                raise RuntimeError('风景视频合成失败：' + proc.stderr.decode('utf-8', 'replace')[-1200:])
+            return output
         if auto_images:
             from landscape_images import download_landscapes
             image_dir = os.path.join(out_dir, '风景图片', f'{safe}_{stamp}')

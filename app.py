@@ -2393,6 +2393,8 @@ def merger_task(task_id):
 
 tv_tasks    = {}
 TEXTVIDEO_DIR = os.path.join(BASE_DIR, 'video_source')
+LANDSCAPE_DIR = os.path.join(BASE_DIR, '风景素材库')
+LANDSCAPE_IMAGE_EXTS = ('.jpg', '.jpeg', '.png', '.webp', '.bmp')
 
 _VIDEO_EXTS = ('.mp4', '.mov', '.mkv', '.webm')
 _MUSIC_EXTS = ('.mp3', '.wav', '.aac', '.m4a')
@@ -2548,11 +2550,21 @@ def textvideo_task(task_id):
 
 @app.route('/api/voiced-video/assets')
 def voiced_video_assets():
+    from narrated_story import custom_voices
     directory = request.args.get('dir', '').strip() or TEXTVIDEO_DIR
     if not os.path.isdir(directory):
         return jsonify({'error': '素材目录不存在'}), 400
     files = [f for f in sorted(os.listdir(directory)) if os.path.isfile(os.path.join(directory, f))]
-    return jsonify({'dir': directory,
+    styles = []
+    if os.path.isdir(LANDSCAPE_DIR):
+        for name in sorted(os.listdir(LANDSCAPE_DIR)):
+            folder = os.path.join(LANDSCAPE_DIR, name)
+            if os.path.isdir(folder):
+                count = sum(1 for f in os.listdir(folder)
+                            if f.lower().endswith(LANDSCAPE_IMAGE_EXTS) and os.path.isfile(os.path.join(folder, f)))
+                if count:
+                    styles.append({'name': name, 'count': count})
+    return jsonify({'dir': directory, 'styles': styles, 'custom_voices': custom_voices(),
                     'images': [{'name': f, 'path': os.path.join(directory, f)} for f in files if f.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))],
                     'music': [{'name': f, 'path': os.path.join(directory, f)} for f in files if f.lower().endswith(_MUSIC_EXTS)]})
 
@@ -2560,19 +2572,27 @@ def voiced_video_assets():
 @app.route('/api/voiced-video/preview', methods=['POST'])
 def voiced_video_preview():
     from io import BytesIO
-    from narrated_story import synthesize_story, get_api_key, VOICES, VOICE, DEFAULT_INSTRUCTION
+    from narrated_story import synthesize_story, get_api_key, story_workdir, is_valid_voice, VOICES, VOICE, DEFAULT_INSTRUCTION
+    from reading_input import parse_reading_input
     data = request.get_json() or {}
-    text = str(data.get('text', '')).strip()[:100] or '生活不必着急，慢慢走，也能看到沿途的风景。'
+    if 'input' in data:
+        try:
+            text = parse_reading_input(data['input'])[0]['hook'][:100]
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+    else:
+        text = str(data.get('text', '')).strip()[:100] or '生活不必着急，慢慢走，也能看到沿途的风景。'
     key = get_api_key(str(data.get('api_key', '')).strip())
     voice = data.get('voice', VOICE)
-    if voice not in VOICES:
+    instruction = str(data.get('instruction', '') or '').strip() or (DEFAULT_INSTRUCTION if voice in VOICES else None)
+    if not is_valid_voice(voice):
         return jsonify({'error': '无效的配音音色'}), 400
     if not key:
         return jsonify({'error': '请在项目 .env 文件中填写 DASHSCOPE_API_KEY'}), 400
     try:
-        with tempfile.TemporaryDirectory(prefix='voice_preview_') as directory:
+        with story_workdir() as directory:
             path = os.path.join(directory, 'preview.mp3')
-            synthesize_story(text, key, path, str(data.get('instruction', '')).strip() or DEFAULT_INSTRUCTION, voice)
+            synthesize_story(text, key, path, instruction, voice)
             with open(path, 'rb') as audio:
                 content = BytesIO(audio.read())
         return send_file(content, mimetype='audio/mpeg')
@@ -2580,40 +2600,134 @@ def voiced_video_preview():
         return jsonify({'error': '试听失败：' + str(exc).replace(key, '[密钥已隐藏]')}), 502
 
 
+@app.route('/api/voiced-video/covers/prepare', methods=['POST'])
+def voiced_video_covers_prepare():
+    from reading_input import parse_reading_input
+    from cover_library import cover_path
+    try:
+        stories = parse_reading_input((request.get_json() or {}).get('input'))
+        return jsonify({'covers': [{'source': s['source'], 'saved': cover_path(s['source']).is_file()}
+                                   for s in stories]})
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+
+@app.route('/api/voiced-video/covers/search', methods=['POST'])
+def voiced_video_covers_search():
+    from cover_library import search
+    try:
+        return jsonify({'candidates': search((request.get_json() or {}).get('source'))})
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    except Exception:
+        return jsonify({'error': '封面搜索失败，请稍后重试或上传本地封面'}), 502
+
+
+@app.route('/api/voiced-video/covers/select', methods=['POST'])
+def voiced_video_covers_select():
+    from cover_library import save_candidate
+    data = request.get_json() or {}
+    try:
+        save_candidate(data.get('source'), data.get('token'))
+        return jsonify({'ok': True})
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    except Exception:
+        return jsonify({'error': '封面下载失败，请重新选择或上传本地封面'}), 502
+
+
+@app.route('/api/voiced-video/covers/upload', methods=['POST'])
+def voiced_video_covers_upload():
+    from cover_library import MAX_BYTES, save_image
+    try:
+        image = request.files.get('image')
+        if not image:
+            raise ValueError('请选择封面图片')
+        save_image(request.form.get('source'), image.stream.read(MAX_BYTES + 1))
+        return jsonify({'ok': True})
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+
+@app.route('/api/voiced-video/covers/image')
+def voiced_video_covers_image():
+    from cover_library import cover_path
+    try:
+        path = cover_path(request.args.get('source'))
+        if not path.is_file():
+            return jsonify({'error': '封面不存在'}), 404
+        return send_file(path, mimetype='image/jpeg', max_age=0)
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+
+
 @app.route('/api/voiced-video/generate', methods=['POST'])
 def voiced_video_generate():
-    from narrated_story import generate_story, get_api_key, VOICES, VOICE, DEFAULT_INSTRUCTION
+    from narrated_story import generate_story, get_api_key, is_valid_voice, VOICES, VOICE, DEFAULT_INSTRUCTION
+    from reading_input import parse_reading_input
     data = request.get_json() or {}
-    text = str(data.get('text', '')).strip()
+    try:
+        stories = parse_reading_input(data.get('input', data.get('entries')))
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
     image_path, music = data.get('image', ''), data.get('music', '')
     key = get_api_key(str(data.get('api_key', '')).strip())
-    instruction = str(data.get('instruction', '')).strip() or DEFAULT_INSTRUCTION
     voice = data.get('voice', VOICE)
+    instruction = str(data.get('instruction', '') or '').strip() or (DEFAULT_INSTRUCTION if voice in VOICES else None)
     auto_images = data.get('auto_images', False) is True
+    style = str(data.get('landscape_style', '')).strip()
     text_color = data.get('text_color', 'gold')
-    if not text:
-        return jsonify({'error': '请填写文案'}), 400
     if not key:
         return jsonify({'error': '请在项目 .env 文件中填写 DASHSCOPE_API_KEY'}), 400
-    if voice not in VOICES:
+    if not is_valid_voice(voice):
         return jsonify({'error': '无效的配音音色'}), 400
     if text_color not in ('white', 'gold'):
         return jsonify({'error': '无效的文字颜色'}), 400
-    if not auto_images and (not os.path.isfile(image_path) or not image_path.lower().endswith(('.jpg', '.jpeg', '.png', '.webp', '.bmp'))):
+    landscape_images = []
+    if not style:
+        return jsonify({'error': '请选择风景风格'}), 400
+    if style:
+        library_root = os.path.realpath(LANDSCAPE_DIR)
+        folder = os.path.realpath(os.path.join(library_root, style))
+        if (os.path.dirname(folder) != library_root or not os.path.isdir(folder)):
+            return jsonify({'error': '请选择有效的风景风格'}), 400
+        landscape_images = [os.path.join(folder, f) for f in sorted(os.listdir(folder))
+                            if f.lower().endswith(LANDSCAPE_IMAGE_EXTS) and os.path.isfile(os.path.join(folder, f))]
+        if not landscape_images:
+            return jsonify({'error': '该风景风格中没有图片'}), 400
+    elif not auto_images and (not os.path.isfile(image_path) or not image_path.lower().endswith(LANDSCAPE_IMAGE_EXTS)):
         return jsonify({'error': '请选择有效的背景图片'}), 400
     if music and (not os.path.isfile(music) or not music.lower().endswith(_MUSIC_EXTS)):
         return jsonify({'error': '背景音乐文件不存在'}), 400
+    from cover_library import cover_path
+    transition = os.path.join(TEXTVIDEO_DIR, '书籍封面转场.mp4')
+    if not os.path.isfile(transition):
+        return jsonify({'error': '找不到书籍封面转场视频'}), 400
+    try:
+        for story in stories:
+            story['cover'] = str(cover_path(story['source']))
+            if not os.path.isfile(story['cover']):
+                return jsonify({'error': f'请先为 {story["source"]} 选择封面'}), 400
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
     out_dir = data.get('out_dir', '').strip() or os.path.join(get_download_dir(), '配音文字视频')
     task_id = str(uuid.uuid4())
-    task = tv_tasks[task_id] = {'status': 'pending', 'logs': [], 'output': ''}
+    task = tv_tasks[task_id] = {'status': 'pending', 'logs': [], 'output': '', 'outputs': []}
 
     def run():
         task['status'] = 'running'
         try:
-            task['output'] = generate_story(text, key, image_path, music, out_dir, FFMPEG,
-                                            auto_images=auto_images, color=text_color,
-                                            instruction=instruction, voice=voice, log=task['logs'].append)
-            task['logs'].append('✅ 生成完成：' + task['output'])
+            for index, story in enumerate(stories, 1):
+                task['logs'].append(f'🎬 正在生成第 {index}/{len(stories)} 条：{story["source"]}')
+                text = story['hook'] + '\n' + story['content']
+                task['output'] = generate_story(text, key, image_path, music, out_dir, FFMPEG,
+                                                auto_images=auto_images, color=text_color,
+                                                instruction=instruction, voice=voice, log=task['logs'].append,
+                                                landscape_images=landscape_images, source=story['source'],
+                                                line_subtitles=True, hook_length=len(story['hook']),
+                                                cover=story['cover'], transition=transition)
+                task['outputs'].append(task['output'])
+                task['logs'].append('✅ 生成完成：' + task['output'])
             task['status'] = 'done'
         except Exception as exc:
             task['logs'].append('❌ ' + str(exc).replace(key, '[密钥已隐藏]'))

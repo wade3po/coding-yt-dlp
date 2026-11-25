@@ -108,6 +108,12 @@ if errorlevel 1 (
     if errorlevel 1 ( echo  [错误] 图片和视频依赖安装失败 & pause & exit /b 1 )
 )
 
+python -c "import cv2" >nul 2>&1
+if errorlevel 1 (
+    pip install opencv-python-headless
+    if errorlevel 1 ( echo  [错误] 风景视频依赖安装失败 & pause & exit /b 1 )
+)
+
 python -c "import dashscope" >nul 2>&1
 if errorlevel 1 (
     pip install dashscope
