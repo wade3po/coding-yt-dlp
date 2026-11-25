@@ -2,7 +2,7 @@
 import json
 import re
 
-_LABEL = re.compile(r'(?m)^[ \t]*【(出处|分类|主题|正文)】[ \t]*')
+_LABEL = re.compile(r'(?m)^[ \t]*【(出处|作者|分类|主题|正文)】[ \t]*')
 _SEPARATOR = re.compile(r'(?m)^[ \t]*={3,}[ \t]*$')
 
 
@@ -32,7 +32,12 @@ def parse_reading_input(value):
                         raise ValueError(f'第 {index} 段的【{label}】重复')
                     end = matches[pos + 1].start() if pos + 1 < len(matches) else len(block)
                     fields[label] = block[match.end():end].strip()
-                parsed.append({'source': fields.get('出处'), 'theme_hook': fields.get('主题'),
+                source = fields.get('出处')
+                if source and '【作者】' in source:
+                    if '作者' in fields:
+                        raise ValueError(f'第 {index} 段的【作者】重复')
+                    source, fields['作者'] = (part.strip() for part in source.split('【作者】', 1))
+                parsed.append({'source': source, 'author': fields.get('作者', ''), 'theme_hook': fields.get('主题'),
                                'content': fields.get('正文'), 'category': fields.get('分类', '')})
             value = parsed
     if not isinstance(value, list) or not value:
@@ -44,7 +49,10 @@ def parse_reading_input(value):
         source = entry.get('source')
         hook = entry.get('theme_hook', entry.get('them_hook'))
         content = entry.get('content')
+        author = entry.get('author', '')
+        if not isinstance(author, str):
+            raise ValueError(f'第 {index} 段的作者必须是文字')
         if not all(isinstance(x, str) and x.strip() for x in (source, hook, content)):
             raise ValueError(f'第 {index} 段需要填写出处、主题和正文')
-        stories.append({'source': source.strip(), 'hook': hook.strip(), 'content': content.strip()})
+        stories.append({'source': source.strip(), 'author': author.strip(), 'hook': hook.strip(), 'content': content.strip()})
     return stories

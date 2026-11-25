@@ -1,6 +1,7 @@
 """Local selected-cover cache and non-AI image search."""
 import hashlib
 import io
+import json
 import os
 import re
 import threading
@@ -45,13 +46,21 @@ def search(source):
     response = _session().get('https://image.baidu.com/search/acjson',
                               params={'tn':'resultjson_com','word':source+' 书籍 电影 作品 封面','rn':12,'pn':0}, timeout=15)
     response.raise_for_status()
+    try:
+        payload = json.loads(response.text, strict=False)
+        if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
+            raise ValueError('invalid search response')
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError('封面搜索暂时不可用，请重试或上传本地封面') from exc
     results = []
     now = time.time()
     with _lock:
         for token, item in list(_candidates.items()):
             if now - item['time'] > 1800:
                 _candidates.pop(token, None)
-        for item in response.json().get('data', []):
+        for item in payload['data']:
+            if not isinstance(item, dict) or not isinstance(item.get('thumbURL'), str):
+                continue
             url = item.get('thumbURL')
             parsed = urlparse(url or '')
             if parsed.scheme != 'https' or not re.fullmatch(r'img[0-9]+\.baidu\.com', parsed.hostname or ''):

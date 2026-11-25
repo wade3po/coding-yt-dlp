@@ -2724,6 +2724,7 @@ def voiced_video_generate():
                                                 auto_images=auto_images, color=text_color,
                                                 instruction=instruction, voice=voice, log=task['logs'].append,
                                                 landscape_images=landscape_images, source=story['source'],
+                                                display_title='\n'.join(filter(None, (story['source'], story['author']))),
                                                 line_subtitles=True, hook_length=len(story['hook']),
                                                 cover=story['cover'], transition=transition)
                 task['outputs'].append(task['output'])
