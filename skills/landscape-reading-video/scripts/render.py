@@ -93,7 +93,7 @@ def insert_cover_sequence(ffmpeg, base_video, transition, cover, output, tmp,
     interlude_audio = (f'anullsrc=r=44100:cl=stereo,atrim=duration={insert_duration},'
                        'asetpts=PTS-STARTPTS[ai]')
     vf = (f'[0:v]trim=end={cut:.4f},setpts=PTS-STARTPTS[v0];'
-          f'[1:v]trim=duration={transition_duration},fps={fps},scale={width}:{height},setsar=1,setpts=PTS-STARTPTS[v1];'
+          f'[1:v]trim=duration={transition_duration},fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,setpts=PTS-STARTPTS[v1];'
           f'[2:v]trim=duration={cover_duration},fps={fps},setsar=1,setpts=PTS-STARTPTS[v2];'
           f'[0:v]trim=start={cut:.4f},setpts=PTS-STARTPTS[v3];'
           '[v0][v1][v2][v3]concat=n=4:v=1:a=0[v];'
@@ -143,7 +143,7 @@ def run(config_path):
         cut = float(config.get('insert_at', -1))
         if not math.isfinite(cut) or not 0 < cut < duration:
             raise ValueError('无法确定封面转场的位置')
-    w, h, fps = (int(config.get(k, default)) for k, default in [('width',720),('height',960),('fps',30)])
+    w, h, fps = (int(config.get(k, default)) for k, default in [('width',1080),('height',1920),('fps',30)])
     if w < 100 or h < 100 or w % 2 or h % 2 or fps < 1 or fps > 60:
         raise ValueError('尺寸须为不小于 100 的偶数，帧率须在 1 到 60 之间')
     ffmpeg = config.get('ffmpeg', 'ffmpeg')
