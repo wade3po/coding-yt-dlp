@@ -337,6 +337,9 @@ def generate_video(title, body_scenes, bg_video, bg_music, music_start,
 
     clean_title = ' '.join(title.split()) or "无标题"
 
+    # 文件名：完整标题去掉逗号和非法字符，不截断
+    full_title_for_file = re.sub(r'[,，]', '', clean_title)
+
     log_fn(f"标题: {clean_title}")
     log_fn(f"共 {len(body_scenes)} 个画面")
 
@@ -367,9 +370,9 @@ def generate_video(title, body_scenes, bg_video, bg_music, music_start,
     log_fn(f"总时长: {total_seconds:.2f}s ({total_frames} 帧)")
 
     os.makedirs(out_dir, exist_ok=True)
-    safe_name   = re.sub(r'[^\w\u4e00-\u9fff]', '_', clean_title)[:20]
-    out_nomusic = os.path.join(out_dir, f"{safe_name}_视频.mp4")
-    out_final   = os.path.join(out_dir, f"{safe_name}_最终.mp4")
+    safe_name   = re.sub(r'[\\/:*?"<>|\r\n]', '', full_title_for_file).strip()
+    out_nomusic = os.path.join(out_dir, f"{safe_name}_raw.mp4")
+    out_final   = os.path.join(out_dir, f"{safe_name}.mp4")
 
     log_fn("开始渲染帧...")
     dec = subprocess.Popen(

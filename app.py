@@ -2548,6 +2548,97 @@ def textvideo_task(task_id):
     return jsonify(task)
 
 
+@app.route('/api/voiced-video/add-voice', methods=['POST'])
+def voiced_video_add_voice():
+    """手动添加一个自定义音色到 voice_profiles.json"""
+    from narrated_story import MODEL
+    data = request.get_json() or {}
+    name = str(data.get('name', '')).strip()
+    vid  = str(data.get('voice_id', '')).strip()
+    if not name or not vid:
+        return jsonify({'error': '名称和 voice_id 不能为空'}), 400
+    profile_path = os.path.join(BASE_DIR, 'voice_profiles.json')
+    profiles = []
+    if os.path.isfile(profile_path):
+        try:
+            with open(profile_path, encoding='utf-8') as f:
+                profiles = json.load(f)
+        except Exception:
+            profiles = []
+    # 避免重复
+    if not any(p.get('voice_id') == vid for p in profiles):
+        profiles.append({'name': name, 'voice_id': vid, 'model': MODEL, 'instruction': ''})
+        with open(profile_path, 'w', encoding='utf-8') as f:
+            json.dump(profiles, f, ensure_ascii=False, indent=2)
+    return jsonify({'ok': True})
+
+
+@app.route('/api/voiced-video/sync-voices', methods=['POST'])
+def voiced_video_sync_voices():
+    """从阿里云百炼 API 同步自定义音色到 voice_profiles.json"""
+    import re as _re
+    import requests as _req
+    from narrated_story import get_api_key, WS_URL, MODEL
+
+    data   = request.get_json() or {}
+    key    = get_api_key(str(data.get('api_key', '')).strip())
+    if not key:
+        return jsonify({'error': '请先在 .env 配置 DASHSCOPE_API_KEY'}), 400
+
+    # 先试标准 DashScope 端点，再试 workspace 端点
+    endpoints = ['https://dashscope.aliyuncs.com/api/v1/services/audio/tts/customization']
+    m = _re.search(r'wss?://([^.]+)\.cn-beijing\.maas\.aliyuncs\.com', WS_URL)
+    if m:
+        endpoints.append(f'https://{m.group(1)}.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/customization')
+
+    result = None
+    last_err = None
+    for endpoint in endpoints:
+        try:
+            resp = _req.post(
+                endpoint,
+                headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'},
+                json={'model': 'voice-enrollment', 'input': {
+                    'action': 'list_voice', 'page_size': 100, 'page_index': 0}},
+                timeout=20,
+            )
+            resp.raise_for_status()
+            result = resp.json()
+            break
+        except Exception as e:
+            last_err = e
+    if result is None:
+        return jsonify({'error': f'API 请求失败: {last_err}'}), 500
+
+    voice_list = result.get('output', {}).get('voice_list', [])
+    profiles = []
+    for v in voice_list:
+        if not isinstance(v, dict):
+            continue
+        vid   = v.get('voice_id', '').strip()
+        if not vid:
+            continue
+        # 从 voice_id 提取显示名：去掉 target_model 前缀和末尾随机 ID
+        parts = vid.split('-vd-')
+        if len(parts) == 2:
+            inner = parts[1].rsplit('-', 1)
+            display_name = inner[0] if len(inner) == 2 else parts[1]
+        else:
+            display_name = vid
+        profiles.append({
+            'name':        display_name,
+            'voice_id':    vid,
+            'model':       MODEL,
+            'instruction': v.get('voice_prompt', '')[:200],
+        })
+
+    profile_path = os.path.join(BASE_DIR, 'voice_profiles.json')
+    with open(profile_path, 'w', encoding='utf-8') as f:
+        json.dump(profiles, f, ensure_ascii=False, indent=2)
+
+    return jsonify({'count': len(profiles), 'voices': [{'name': p['name'], 'voice_id': p['voice_id']} for p in profiles]})
+
+
 @app.route('/api/voiced-video/assets')
 def voiced_video_assets():
     from narrated_story import custom_voices

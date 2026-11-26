@@ -4761,30 +4761,36 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '加载素材失败');
         const style = document.getElementById('vv-style');
-        const previousStyle = style.value || localStorage.getItem('vv_style') || '';
-        style.replaceChildren(new Option(data.styles.length ? '请选择风景风格' : '风景素材库中没有图片', ''));
-        for (const item of data.styles) style.add(new Option(`${item.name}（${item.count}张）`, item.name));
-        if ([...style.options].some(o => o.value === previousStyle)) style.value = previousStyle;
+        if (style) {
+          const previousStyle = style.value || localStorage.getItem('vv_style') || '';
+          style.replaceChildren(new Option(data.styles.length ? '请选择风景风格' : '风景素材库中没有图片', ''));
+          for (const item of data.styles) style.add(new Option(`${item.name}（${item.count}张）`, item.name));
+          if ([...style.options].some(o => o.value === previousStyle)) style.value = previousStyle;
+        }
         const music = document.getElementById('vv-music');
-        const previousMusic = music.value || localStorage.getItem('vv_music');
-        music.replaceChildren(new Option('不加音乐', ''));
-        for (const item of data.music) music.add(new Option(item.name, item.path));
-        if (previousMusic !== null && [...music.options].some(o => o.value === previousMusic)) music.value = previousMusic;
-        else if (previousMusic === null) {
-          const preferred = data.music.find(item => item.name === '所念皆星河 - CMJ.mp3');
-          if (preferred) music.value = preferred.path;
+        if (music) {
+          const previousMusic = music.value || localStorage.getItem('vv_music');
+          music.replaceChildren(new Option('不加音乐', ''));
+          for (const item of data.music) music.add(new Option(item.name, item.path));
+          if (previousMusic !== null && [...music.options].some(o => o.value === previousMusic)) music.value = previousMusic;
+          else if (previousMusic === null) {
+            const preferred = data.music.find(item => item.name === '所念皆星河 - CMJ.mp3');
+            if (preferred) music.value = preferred.path;
+          }
         }
         const voice = document.getElementById('vv-voice');
-        voice.querySelectorAll('option[data-custom-voice]').forEach(option => option.remove());
-        for (const item of data.custom_voices || []) {
-          const option = new Option(item.name, item.voice_id);
-          option.dataset.customVoice = '1'; option.dataset.voiceInstruction = item.instruction || ''; voice.add(option);
+        if (voice) {
+          voice.querySelectorAll('option[data-custom-voice]').forEach(option => option.remove());
+          for (const item of data.custom_voices || []) {
+            const option = new Option(item.name, item.voice_id);
+            option.dataset.customVoice = '1'; option.dataset.voiceInstruction = item.instruction || ''; voice.add(option);
+          }
+          const savedVoice = localStorage.getItem('vv_voice');
+          const preferredVoice = savedVoice || (data.custom_voices || [])[0]?.voice_id;
+          if (preferredVoice && [...voice.options].some(o => o.value === preferredVoice)) voice.value = preferredVoice;
+          vvApplyVoiceDefaults();
         }
-        const savedVoice = localStorage.getItem('vv_voice');
-        const preferredVoice = savedVoice || (data.custom_voices || [])[0]?.voice_id;
-        if (preferredVoice && [...voice.options].some(o => o.value === preferredVoice)) voice.value = preferredVoice;
-        vvApplyVoiceDefaults();
-      } catch (err) { toast(err.message, 'err'); }
+      } catch (err) { console.error('vvLoadAssets error:', err); toast(err.message, 'err'); }
     }
 
     function vvApplyVoiceDefaults() {

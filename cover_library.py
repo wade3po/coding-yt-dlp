@@ -43,33 +43,43 @@ def _session():
 
 def search(source):
     source = normalize_source(source)
-    response = _session().get('https://image.baidu.com/search/acjson',
-                              params={'tn':'resultjson_com','word':source+' 书籍 电影 作品 封面','rn':12,'pn':0}, timeout=15)
-    response.raise_for_status()
+    # 用 Bing 图片搜索（无需 API Key）
     try:
-        payload = json.loads(response.text, strict=False)
-        if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
-            raise ValueError('invalid search response')
-    except (ValueError, TypeError) as exc:
-        raise RuntimeError('封面搜索暂时不可用，请重试或上传本地封面') from exc
+        response = _session().get(
+            'https://www.bing.com/images/search',
+            params={'q': source + ' 书籍 电影 封面', 'form': 'HDRSC2', 'first': '1'},
+            headers={
+                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'Referer': 'https://www.bing.com/',
+            },
+            timeout=15,
+        )
+        response.raise_for_status()
+    except Exception as exc:
+        raise RuntimeError('封面搜索请求失败，请检查网络连接') from exc
+
+    import re as _re
+    # 从 Bing 页面提取原图 URL（murl 字段）
+    urls = _re.findall(r'"murl"\s*:\s*"(https?://[^"]+)"', response.text)
+    if not urls:
+        raise RuntimeError('未找到封面图片，请尝试其他关键词或手动上传')
+
     results = []
     now = time.time()
     with _lock:
         for token, item in list(_candidates.items()):
             if now - item['time'] > 1800:
                 _candidates.pop(token, None)
-        for item in payload['data']:
-            if not isinstance(item, dict) or not isinstance(item.get('thumbURL'), str):
-                continue
-            url = item.get('thumbURL')
-            parsed = urlparse(url or '')
-            if parsed.scheme != 'https' or not re.fullmatch(r'img[0-9]+\.baidu\.com', parsed.hostname or ''):
+        for url in urls:
+            if len(results) >= 8:
+                break
+            parsed = urlparse(url)
+            if parsed.scheme not in ('http', 'https'):
                 continue
             token = uuid.uuid4().hex
-            _candidates[token] = {'url':url, 'source':source, 'time':now}
-            results.append({'token':token, 'url':url})
-            if len(results) == 8:
-                break
+            _candidates[token] = {'url': url, 'source': source, 'time': now}
+            results.append({'token': token, 'url': url})
     return results
 
 
@@ -104,7 +114,7 @@ def save_candidate(source, token):
         if not item or item['source'] != source or time.time() - item['time'] > 1800:
             raise ValueError('搜索结果已失效，请重新查找')
         url = item['url']
-    with _session().get(url, timeout=20, stream=True, allow_redirects=False) as response:
+    with _session().get(url, timeout=20, stream=True) as response:
         response.raise_for_status()
         data = bytearray()
         for chunk in response.iter_content(65536):

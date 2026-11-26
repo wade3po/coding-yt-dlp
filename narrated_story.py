@@ -29,9 +29,10 @@ def custom_voices():
             profiles = json.load(f)
         if not isinstance(profiles, list):
             return []
+        # 不再强制要求 model 字段，兼容从阿里云同步的音色
         return [{'name': p['name'], 'voice_id': p['voice_id'],
                  'instruction': p.get('instruction', '') if isinstance(p.get('instruction', ''), str) else ''}
-                for p in profiles if isinstance(p, dict) and p.get('model') == MODEL
+                for p in profiles if isinstance(p, dict)
                 and isinstance(p.get('name'), str) and p['name'].strip()
                 and isinstance(p.get('voice_id'), str) and p['voice_id'].strip()]
     except (OSError, ValueError, KeyError, TypeError):

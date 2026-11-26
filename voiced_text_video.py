@@ -43,13 +43,20 @@ async def synthesize(text, voice, mood, audio_path):
 
 
 def _duration(path, ffmpeg):
+    # 优先找同目录的 ffprobe，没有则用 ffmpeg -i 解析时长
     probe = os.path.join(os.path.dirname(ffmpeg), 'ffprobe.exe')
-    if not os.path.isfile(probe):
-        probe = 'ffprobe'
-    result = subprocess.run([probe, '-v', 'error', '-show_entries', 'format=duration',
-                             '-of', 'default=noprint_wrappers=1:nokey=1', path],
-                            capture_output=True, text=True, check=True)
-    duration = float(result.stdout.strip())
+    if os.path.isfile(probe):
+        result = subprocess.run([probe, '-v', 'error', '-show_entries', 'format=duration',
+                                 '-of', 'default=noprint_wrappers=1:nokey=1', path],
+                                capture_output=True, text=True, check=True)
+        duration = float(result.stdout.strip())
+    else:
+        # 用 ffmpeg -i 解析
+        result = subprocess.run([ffmpeg, '-i', path], capture_output=True)
+        m = re.search(r'Duration:\s*(\d+):(\d+):(\d+\.\d+)', result.stderr.decode(errors='ignore'))
+        if not m:
+            raise RuntimeError('无法获取配音时长')
+        duration = int(m.group(1))*3600 + int(m.group(2))*60 + float(m.group(3))
     if duration <= 0:
         raise ValueError('配音时长无效')
     return duration
