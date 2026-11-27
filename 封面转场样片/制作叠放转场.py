@@ -1,6 +1,7 @@
 """Render a reusable stack-of-book-covers transition without narration."""
 from pathlib import Path
 from PIL import Image, ImageOps, ImageFilter, ImageDraw
+import math
 import cv2
 import numpy as np
 import subprocess
@@ -33,17 +34,18 @@ for i,name in enumerate(names):
     layer.alpha_composite(card,(pad,pad))
     cards.append(layer.rotate(angles[i],resample=Image.Resampling.BICUBIC,expand=True))
 
-output=root/'书籍封面_大画面叠放_0.3秒.mp4'
+output=root/'书籍封面_大画面叠放_0.25秒.mp4'
 command=[ffmpeg,'-y','-loglevel','error','-f','rawvideo','-pix_fmt','bgr24','-s',f'{w}x{h}',
          '-r',str(fps),'-i','-','-an','-c:v','libx264','-preset','veryfast','-crf','18',
          '-pix_fmt','yuv420p','-movflags','+faststart',str(output)]
 proc=subprocess.Popen(command,stdin=subprocess.PIPE)
 try:
-    # Give each cover 0.3 seconds, followed by a short hold on the stack.
-    frames_per_cover = 9
-    for frame in range(len(cards)*frames_per_cover+24):
-        index=min(frame//frames_per_cover,len(cards)-1)
-        entering=frame%frames_per_cover if frame<len(cards)*frames_per_cover else frames_per_cover-1
+    # 0.25 秒在 30 fps 下为 7.5 帧；交替使用 7、8 帧保证平均节奏准确。
+    frames_per_cover = fps * .25
+    montage_frames = round(len(cards) * frames_per_cover)
+    for frame in range(montage_frames+24):
+        index=min(int(frame / frames_per_cover),len(cards)-1)
+        entering=frame-math.ceil(index*frames_per_cover) if frame<montage_frames else 5
         image=background.copy()
         first=max(0,index-4)
         for j in range(first,index+1):
@@ -51,8 +53,8 @@ try:
             dx,dy=positions[j]
             x=(w-cards[j].width)//2+dx-depth*5
             y=(h-cards[j].height)//2+dy-depth*4
-            if j==index and entering<6:
-                remaining=(6-entering)/6
+            if j==index and entering<5:
+                remaining=(5-entering)/5
                 x+=round(45*remaining*remaining)
                 y-=round(15*remaining*remaining)
             image.alpha_composite(cards[j],(x,y))

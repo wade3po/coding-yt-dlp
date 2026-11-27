@@ -330,7 +330,7 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
             if insertion is not None:
                 config.update({'transition': os.path.abspath(transition),
                                'cover': os.path.abspath(cover), 'insert_at': insertion})
-                log('📚 主题后插入书籍转场及当前封面（2秒）')
+                log('📚 主题后插入书籍转场，当前封面叠在最后并停留2秒')
             if music:
                 config['music'] = os.path.abspath(music)
             config_path = os.path.join(work, 'landscape.json')

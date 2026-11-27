@@ -41,29 +41,43 @@ def _session():
     return session
 
 
+def _safe_thumbnail_url(url):
+    if not isinstance(url, str):
+        return False
+    try:
+        parsed = urlparse(url)
+        return (parsed.scheme == 'https' and parsed.username is None and parsed.password is None
+                and parsed.port in (None, 443)
+                and re.fullmatch(r'img[0-9]+\.baidu\.com', parsed.hostname or '') is not None)
+    except ValueError:
+        return False
+
+
 def search(source):
     source = normalize_source(source)
-    # 用 Bing 图片搜索（无需 API Key）
-    try:
-        response = _session().get(
-            'https://www.bing.com/images/search',
-            params={'q': source + ' 书籍 电影 封面', 'form': 'HDRSC2', 'first': '1'},
-            headers={
-                'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-                'Referer': 'https://www.bing.com/',
-            },
-            timeout=15,
-        )
-        response.raise_for_status()
-    except Exception as exc:
-        raise RuntimeError('封面搜索请求失败，请检查网络连接') from exc
-
-    import re as _re
-    # 从 Bing 页面提取原图 URL（murl 字段）
-    urls = _re.findall(r'"murl"\s*:\s*"(https?://[^"]+)"', response.text)
-    if not urls:
-        raise RuntimeError('未找到封面图片，请尝试其他关键词或手动上传')
+    urls = []
+    received_valid_response = False
+    for keyword in (source + ' 书籍 封面', source + ' 作品 封面'):
+        try:
+            response = _session().get(
+                'https://image.baidu.com/search/acjson',
+                params={'tn': 'resultjson_com', 'word': keyword, 'rn': 20, 'pn': 0},
+                timeout=15, allow_redirects=False)
+            if 300 <= response.status_code < 400:
+                raise ValueError('unexpected redirect')
+            response.raise_for_status()
+            payload = json.loads(response.text, strict=False)
+            if not isinstance(payload, dict) or not isinstance(payload.get('data'), list):
+                raise ValueError('invalid search response')
+            received_valid_response = True
+            urls = [item.get('thumbURL') for item in payload['data'] if isinstance(item, dict)]
+            urls = list(dict.fromkeys(url for url in urls if _safe_thumbnail_url(url)))
+            if urls:
+                break
+        except (requests.RequestException, ValueError, TypeError):
+            continue
+    if not received_valid_response:
+        raise RuntimeError('封面搜索暂时不可用，请稍后重试或上传本地封面')
 
     results = []
     now = time.time()
@@ -74,9 +88,6 @@ def search(source):
         for url in urls:
             if len(results) >= 8:
                 break
-            parsed = urlparse(url)
-            if parsed.scheme not in ('http', 'https'):
-                continue
             token = uuid.uuid4().hex
             _candidates[token] = {'url': url, 'source': source, 'time': now}
             results.append({'token': token, 'url': url})
@@ -114,7 +125,11 @@ def save_candidate(source, token):
         if not item or item['source'] != source or time.time() - item['time'] > 1800:
             raise ValueError('搜索结果已失效，请重新查找')
         url = item['url']
-    with _session().get(url, timeout=20, stream=True) as response:
+    if not _safe_thumbnail_url(url):
+        raise ValueError('封面来源不安全，请重新搜索')
+    with _session().get(url, timeout=20, stream=True, allow_redirects=False) as response:
+        if 300 <= response.status_code < 400:
+            raise ValueError('封面地址已跳转，请重新搜索或上传图片')
         response.raise_for_status()
         data = bytearray()
         for chunk in response.iter_content(65536):

@@ -5,7 +5,7 @@ gen_text_video.py  v8
   2. 来源标注 —— 每句右下角显示 ——《越人歌》，无来源则不显示
 """
 
-import os, re, json, subprocess, tempfile, shutil
+import os, re, json, subprocess, tempfile, shutil, uuid
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -326,6 +326,17 @@ def render_frame(bg_img, meta, kind, t, scene_dur):
 #  主渲染函数
 # ══════════════════════════════════════════════════════════════
 
+def _output_paths(out_dir, title):
+    safe_name = re.sub(r'[\\/:*?"<>|\x00-\x1f,，]', '', title).strip(' .')
+    # 限制 UTF-16 长度，给输出目录和唯一后缀预留空间。
+    safe_name = safe_name.encode('utf-16-le')[:100].decode('utf-16-le', errors='ignore').rstrip(' .')
+    if not safe_name or re.fullmatch(r'(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])', safe_name):
+        safe_name = '文字视频'
+    safe_name += '_' + uuid.uuid4().hex[:12]
+    return (os.path.join(out_dir, f'{safe_name}_raw.mp4'),
+            os.path.join(out_dir, f'{safe_name}.mp4'))
+
+
 def generate_video(title, body_scenes, bg_video, bg_music, music_start,
                    out_dir, log_fn=print, ffmpeg_bin=None):
     """
@@ -336,9 +347,6 @@ def generate_video(title, body_scenes, bg_video, bg_music, music_start,
     width, height = W, H
 
     clean_title = ' '.join(title.split()) or "无标题"
-
-    # 文件名：完整标题去掉逗号和非法字符，不截断
-    full_title_for_file = re.sub(r'[,，]', '', clean_title)
 
     log_fn(f"标题: {clean_title}")
     log_fn(f"共 {len(body_scenes)} 个画面")
@@ -370,9 +378,7 @@ def generate_video(title, body_scenes, bg_video, bg_music, music_start,
     log_fn(f"总时长: {total_seconds:.2f}s ({total_frames} 帧)")
 
     os.makedirs(out_dir, exist_ok=True)
-    safe_name   = re.sub(r'[\\/:*?"<>|\r\n]', '', full_title_for_file).strip()
-    out_nomusic = os.path.join(out_dir, f"{safe_name}_raw.mp4")
-    out_final   = os.path.join(out_dir, f"{safe_name}.mp4")
+    out_nomusic, out_final = _output_paths(out_dir, clean_title)
 
     log_fn("开始渲染帧...")
     dec = subprocess.Popen(

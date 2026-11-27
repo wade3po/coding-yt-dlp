@@ -1,6 +1,7 @@
 import argparse
 import json
 import math
+import re
 import shutil
 import subprocess
 import unicodedata
@@ -65,19 +66,37 @@ def workdir(parent):
 
 def insert_cover_sequence(ffmpeg, base_video, transition, cover, output, tmp,
                           cut, music, width, height, fps, duration):
-    """Insert the shared 4.4-second montage and a two-second selected cover."""
-    transition_duration, cover_duration = 4.4, 2.0
-    insert_duration = transition_duration + cover_duration
+    """Overlay the selected cover during the end of the shared montage."""
+    probe = subprocess.run([ffmpeg, '-i', str(transition)], capture_output=True)
+    match = re.search(r'Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)',
+                      probe.stderr.decode('utf-8', 'replace'))
+    if not match:
+        raise ValueError('无法读取书籍转场视频时长')
+    transition_duration = int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])
+    if transition_duration <= 0:
+        raise ValueError('书籍转场视频时长无效')
+    cover_start = max(0, transition_duration - 0.8)
+    cover_fade = 0.15
+    insert_duration = cover_start + cover_fade + 2.0
+    hold_extension = max(0, insert_duration - transition_duration)
+    insert_duration = max(insert_duration, transition_duration)
     with Image.open(cover) as original:
         original = ImageOps.exif_transpose(original).convert('RGB')
-        background = ImageOps.fit(original, (width, height)).filter(ImageFilter.GaussianBlur(30))
-        background = Image.blend(background, Image.new('RGB', (width, height), (8, 15, 22)), .58)
-        foreground = ImageOps.contain(original, (int(width * .82), int(height * .84)), Image.Resampling.LANCZOS)
-        background.paste(foreground, ((width - foreground.width) // 2, (height - foreground.height) // 2))
-        poster = tmp / 'poster.jpg'
-        background.save(poster, 'JPEG', quality=93)
+        foreground = ImageOps.contain(original, (int(width * .88), int(height * .84)), Image.Resampling.LANCZOS)
+        border = max(4, round(width * .006))
+        x, y = (width - foreground.width) // 2, (height - foreground.height) // 2
+        shadow = Image.new('RGBA', (width, height))
+        from PIL import ImageDraw
+        ImageDraw.Draw(shadow).rectangle((x-border, y-border+8, x+foreground.width+border,
+                                          y+foreground.height+border+8), fill=(0, 0, 0, 180))
+        layer = shadow.filter(ImageFilter.GaussianBlur(max(4, round(width * .012))))
+        ImageDraw.Draw(layer).rectangle((x-border, y-border, x+foreground.width+border,
+                                         y+foreground.height+border), fill=(248, 246, 238, 255))
+        layer.alpha_composite(foreground.convert('RGBA'), (x, y))
+        poster = tmp / 'poster.png'
+        layer.save(poster)
     cmd = [ffmpeg, '-y', '-loglevel', 'error', '-i', str(base_video), '-i', str(transition),
-           '-loop', '1', '-framerate', str(fps), '-t', str(cover_duration), '-i', str(poster)]
+           '-loop', '1', '-framerate', str(fps), '-t', str(insert_duration), '-i', str(poster)]
     if music:
         cmd += ['-stream_loop', '-1', '-i', str(music)]
         total = duration + insert_duration
@@ -93,10 +112,11 @@ def insert_cover_sequence(ffmpeg, base_video, transition, cover, output, tmp,
     interlude_audio = (f'anullsrc=r=44100:cl=stereo,atrim=duration={insert_duration},'
                        'asetpts=PTS-STARTPTS[ai]')
     vf = (f'[0:v]trim=end={cut:.4f},setpts=PTS-STARTPTS[v0];'
-          f'[1:v]trim=duration={transition_duration},fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,setpts=PTS-STARTPTS[v1];'
-          f'[2:v]trim=duration={cover_duration},fps={fps},setsar=1,setpts=PTS-STARTPTS[v2];'
+          f'[1:v]trim=duration={transition_duration},fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration={hold_extension:.4f}[montage];'
+          f'[2:v]format=rgba,fade=t=in:st={cover_start:.4f}:d={cover_fade}:alpha=1[poster];'
+          f"[montage][poster]overlay=0:0:enable='gte(t,{cover_start:.4f})':shortest=1[v1];"
           f'[0:v]trim=start={cut:.4f},setpts=PTS-STARTPTS[v3];'
-          '[v0][v1][v2][v3]concat=n=4:v=1:a=0[v];'
+          '[v0][v1][v3]concat=n=3:v=1:a=0[v];'
           f'[0:a]atrim=end={cut:.4f},asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo[a0];'
           f'{interlude_audio};'
           f'[0:a]atrim=start={cut:.4f},asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo[a2];'
@@ -163,12 +183,13 @@ def run(config_path):
         photos.append(image)
     def safe(s):
         return str(s).replace('\\','／').replace('{','｛').replace('}','｝').replace('\n', r'\N')
-    font_size = max(20, round(w * .05))
-    header = f'''[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Title,Microsoft YaHei,{round(w*.055)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,8,30,30,{round(h*.05)},1\nStyle: Sub,Microsoft YaHei,{font_size},&H0000EFFF,&H0000EFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.5,1,2,{round(w*.055)},{round(w*.055)},{round(h*.115)},1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
+    font_size = max(20, round(w * .055))
+    title_size = max(20, round(w * .063))
+    header = f'''[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Title,Microsoft YaHei,{title_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,8,30,30,{round(h*.05)},1\nStyle: Sub,Microsoft YaHei,{font_size},&H0000EFFF,&H0000EFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,2.5,1,5,{round(w*.055)},{round(w*.055)},0,1\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'''
     if config.get('color') == 'white':
         header = header.replace('&H0000EFFF,&H0000EFFF', '&H00FFFFFF,&H00FFFFFF')
     if title:
-        title_lines = wrap_text(title, round(w*.055), w*.84)
+        title_lines = wrap_text(title, title_size, w*.84)
         title_text = r'\N'.join(safe(line) for line in title_lines)
         header += f'Dialogue: 0,0:00:00.00,{ass_time(duration)},Title,,0,0,0,,{title_text}\n'
     for s in subtitles:
