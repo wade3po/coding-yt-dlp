@@ -8,7 +8,6 @@ import subprocess
 import sys
 import uuid
 from contextlib import contextmanager
-from datetime import datetime
 from PIL import ImageFont
 
 from gen_text_video import load_font, FONT_SPEC, _measure
@@ -281,10 +280,30 @@ def build_line_timeline(text, matches, duration):
             for i, ((line, _), start) in enumerate(zip(lines, starts))]
 
 
+def _clean_title(text, limit=100):
+    text = re.sub(r'[\\/:*?"<>|]', '', str(text or ''))
+    text = re.sub(r'[^0-9A-Za-z\u4e00-\u9fff]+', '', text)
+    text = text.strip(' ._')
+    text = text.encode('utf-16-le')[:limit * 2].decode('utf-16-le', errors='ignore').rstrip(' ._')
+    if not text or re.fullmatch(r'(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])', text):
+        text = '配音视频'
+    return text
+
+
+def _available_path(out_dir, safe_name, suffix):
+    path = os.path.join(out_dir, safe_name + suffix)
+    index = 2
+    while os.path.exists(path):
+        path = os.path.join(out_dir, f'{safe_name}({index}){suffix}')
+        index += 1
+    return path
+
+
 def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=True,
                    color='gold', instruction=DEFAULT_INSTRUCTION, voice=VOICE, log=print,
                    landscape_images=None, source='', line_subtitles=False,
-                   hook_length=None, cover=None, transition=None, display_title=None):
+                   hook_length=None, cover=None, transition=None, display_title=None,
+                   filename_title=None):
     from voiced_text_video import _duration
     text = text.strip() if line_subtitles else ' '.join(text.split())
     if not text:
@@ -300,9 +319,8 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
         total = duration + 0.6
         timeline = (build_line_timeline(text, matches, total) if line_subtitles
                     else build_subtitles(text, matches, duration, subtitle, color=color))
-        stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        safe = re.sub(r'[^\w\u4e00-\u9fff]', '_', (source or text)[:22]) or '配音视频'
-        output = os.path.join(out_dir, f'{safe}_配音_{stamp}.mp4')
+        safe = _clean_title(filename_title or source or text)
+        output = _available_path(out_dir, safe, '.mp4')
         if landscape_images:
             if not line_subtitles:
                 timeline = normalize_subtitle_timeline(timeline, total)
@@ -345,7 +363,7 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
             return output
         if auto_images:
             from landscape_images import download_landscapes
-            image_dir = os.path.join(out_dir, '风景图片', f'{safe}_{stamp}')
+            image_dir = os.path.join(out_dir, '风景图片', safe)
             log('🖼️ 正在下载风景图片')
             backgrounds = download_landscapes(timeline, total, image_dir, log)
         else:

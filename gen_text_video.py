@@ -5,7 +5,7 @@ gen_text_video.py  v8
   2. 来源标注 —— 每句右下角显示 ——《越人歌》，无来源则不显示
 """
 
-import os, re, json, subprocess, tempfile, shutil, uuid
+import os, re, json, subprocess, tempfile, shutil
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -326,15 +326,34 @@ def render_frame(bg_img, meta, kind, t, scene_dur):
 #  主渲染函数
 # ══════════════════════════════════════════════════════════════
 
+def _clean_filename(text, fallback='文字视频', limit=100):
+    text = re.sub(r'[\\/:*?"<>|]', '', str(text or ''))
+    text = re.sub(r'[^0-9A-Za-z\u4e00-\u9fff]+', '', text)
+    text = text.strip(' ._')
+    text = text.encode('utf-16-le')[:limit * 2].decode('utf-16-le', errors='ignore').rstrip(' ._')
+    if not text or re.fullmatch(r'(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])', text):
+        text = fallback
+    return text
+
+
+def _available_output(out_dir, safe_name, suffix='.mp4'):
+    candidate = os.path.join(out_dir, safe_name + suffix)
+    index = 2
+    while os.path.exists(candidate):
+        candidate = os.path.join(out_dir, f'{safe_name}({index}){suffix}')
+        index += 1
+    return candidate
+
+
 def _output_paths(out_dir, title):
-    safe_name = re.sub(r'[\\/:*?"<>|\x00-\x1f,，]', '', title).strip(' .')
-    # 限制 UTF-16 长度，给输出目录和唯一后缀预留空间。
-    safe_name = safe_name.encode('utf-16-le')[:100].decode('utf-16-le', errors='ignore').rstrip(' .')
-    if not safe_name or re.fullmatch(r'(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])', safe_name):
-        safe_name = '文字视频'
-    safe_name += '_' + uuid.uuid4().hex[:12]
-    return (os.path.join(out_dir, f'{safe_name}_raw.mp4'),
-            os.path.join(out_dir, f'{safe_name}.mp4'))
+    safe_name = _clean_filename(title)
+    final = _available_output(out_dir, safe_name)
+    raw = final[:-4] + '_raw.mp4'
+    index = 2
+    while os.path.exists(raw):
+        raw = final[:-4] + f'_raw({index}).mp4'
+        index += 1
+    return raw, final
 
 
 def generate_video(title, body_scenes, bg_video, bg_music, music_start,

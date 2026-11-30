@@ -1,11 +1,19 @@
 import subprocess
 import os
 import json
+import sys
 import threading
 import uuid
 import tempfile
 import shutil
 from datetime import datetime
+
+# 后台启动或日志重定向时避免中文/表情符号触发 GBK 编码错误。
+try:
+    sys.stdout.reconfigure(encoding='utf-8')
+    sys.stderr.reconfigure(encoding='utf-8')
+except (AttributeError, ValueError):
+    pass
 from flask import Flask, request, jsonify, send_from_directory, Response, stream_with_context, send_file
 
 app = Flask(__name__, static_folder='static')
@@ -2516,11 +2524,11 @@ def textvideo_generate():
     today = datetime.now().strftime('%Y-%m-%d')
 
     if out_dir:
-        # 用户指定了目录，在其下自动加日期子目录
+        # 用户指定目录时也只加日期层，不再创建“文字视频”子目录。
         out_dir = os.path.join(out_dir, today)
     else:
-        # 默认输出到下载目录/日期/文字视频
-        out_dir = os.path.join(get_download_dir(), today, '文字视频')
+        # 默认与下载、配音视频共用“下载目录/日期”目录。
+        out_dir = os.path.join(get_download_dir(), today)
     os.makedirs(out_dir, exist_ok=True)
 
     task_id = str(uuid.uuid4())
@@ -2710,7 +2718,11 @@ def voiced_video_generate():
                 return jsonify({'error': f'请先为 {story["source"]} 选择封面'}), 400
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
-    out_dir = data.get('out_dir', '').strip() or os.path.join(get_download_dir(), '配音文字视频')
+    from datetime import datetime
+    today = datetime.now().strftime('%Y-%m-%d')
+    out_dir = data.get('out_dir', '').strip()
+    out_dir = os.path.join(out_dir, today) if out_dir else os.path.join(get_download_dir(), today)
+    os.makedirs(out_dir, exist_ok=True)
     task_id = str(uuid.uuid4())
     task = tv_tasks[task_id] = {'status': 'pending', 'logs': [], 'output': '', 'outputs': []}
 
@@ -2726,7 +2738,8 @@ def voiced_video_generate():
                                                 landscape_images=landscape_images, source=story['source'],
                                                 display_title='\n'.join(filter(None, (story['source'], story['author']))),
                                                 line_subtitles=True, hook_length=len(story['hook']),
-                                                cover=story['cover'], transition=transition)
+                                                cover=story['cover'], transition=transition,
+                                                filename_title=story['hook'])
                 task['outputs'].append(task['output'])
                 task['logs'].append('✅ 生成完成：' + task['output'])
             task['status'] = 'done'
