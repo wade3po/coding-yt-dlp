@@ -100,13 +100,10 @@ def insert_cover_sequence(ffmpeg, base_video, transition, cover, output, tmp,
     if music:
         cmd += ['-stream_loop', '-1', '-i', str(music)]
         total = duration + insert_duration
-        fade = max(0, total - 1.5)
-        mixed_audio = (f'[voice]asplit=2[voiceout][control];'
-                       f'[3:a]atrim=duration={total:.4f},asetpts=PTS-STARTPTS,volume=0.55,'
-                       f'afade=t=in:st=0:d=1,afade=t=out:st={fade:.4f}:d=1.5,'
+        mixed_audio = (f'[voice]volume=0.85[voiceout];'
+                       f'[3:a]atrim=duration={total:.4f},asetpts=PTS-STARTPTS,volume=0.08,'
                        'aresample=44100,aformat=channel_layouts=stereo[music];'
-                       '[music][control]sidechaincompress=threshold=0.035:ratio=3:attack=80:release=600[ducked];'
-                       '[voiceout][ducked]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]')
+                       '[voiceout][music]amix=inputs=2:duration=first:normalize=0[a]')
     else:
         mixed_audio = '[voice]anull[a]'
     interlude_audio = (f'anullsrc=r=44100:cl=stereo,atrim=duration={insert_duration},'
@@ -229,8 +226,7 @@ def run(config_path):
         cmd=[ffmpeg,'-y','-loglevel','error','-i',str(silent),'-i',str(voice)]
         if music and not cover:
             cmd += ['-stream_loop','-1','-i',str(music)]
-            fade = max(0,duration-1.5)
-            audio=f'[1:a]asplit=2[voice][control];[2:a]volume=0.55,afade=t=in:st=0:d=1,afade=t=out:st={fade}:d=1.5[music];[music][control]sidechaincompress=threshold=0.035:ratio=3:attack=80:release=600[ducked];[voice][ducked]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[a]'
+            audio='[1:a]volume=0.85[voice];[2:a]volume=0.08[music];[voice][music]amix=inputs=2:duration=longest:normalize=0[a]'
         else:
             audio='[1:a]apad[a]'
         base_video = tmp / 'base.mp4' if cover else output
