@@ -325,7 +325,7 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
             if not line_subtitles:
                 timeline = normalize_subtitle_timeline(timeline, total)
             insertion = None
-            if cover and transition:
+            if cover:
                 if hook_length is None:
                     raise ValueError('缺少主题与正文的分界')
                 before = [times[1] for pos, times in matches.items() if pos < hook_length]
@@ -346,7 +346,12 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
                       'subtitles': timeline, 'output': os.path.abspath(output),
                       'ffmpeg': os.path.abspath(ffmpeg), 'duration': total, 'color': color}
             if insertion is not None:
-                config.update({'transition': os.path.abspath(transition),
+                from cover_transition import render_transition, select_covers
+                selected = select_covers(source=source)
+                generated_transition = os.path.join(work, 'cover-transition.mp4')
+                log(f'📚 随机选取 {len(selected)} 张素材封面，实时生成封面转场')
+                render_transition(selected, generated_transition, ffmpeg)
+                config.update({'transition': generated_transition,
                                'cover': os.path.abspath(cover), 'insert_at': insertion})
                 log('📚 主题后插入书籍转场，当前封面叠在最后并停留2秒')
             if music:

@@ -2611,10 +2611,10 @@ def voiced_video_preview():
 @app.route('/api/voiced-video/covers/prepare', methods=['POST'])
 def voiced_video_covers_prepare():
     from reading_input import parse_reading_input
-    from cover_library import cover_path
+    from cover_library import resolve_cover
     try:
         stories = parse_reading_input((request.get_json() or {}).get('input'))
-        return jsonify({'covers': [{'source': s['source'], 'saved': cover_path(s['source']).is_file()}
+        return jsonify({'covers': [{'source': s['source'], 'saved': resolve_cover(s['source']).is_file()}
                                    for s in stories]})
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
@@ -2659,9 +2659,9 @@ def voiced_video_covers_upload():
 
 @app.route('/api/voiced-video/covers/image')
 def voiced_video_covers_image():
-    from cover_library import cover_path
+    from cover_library import resolve_cover
     try:
-        path = cover_path(request.args.get('source'))
+        path = resolve_cover(request.args.get('source'))
         if not path.is_file():
             return jsonify({'error': '封面不存在'}), 404
         return send_file(path, mimetype='image/jpeg', max_age=0)
@@ -2700,20 +2700,21 @@ def voiced_video_generate():
         if (os.path.dirname(folder) != library_root or not os.path.isdir(folder)):
             return jsonify({'error': '请选择有效的风景风格'}), 400
         landscape_images = [os.path.join(folder, f) for f in sorted(os.listdir(folder))
-                            if f.lower().endswith(LANDSCAPE_IMAGE_EXTS) and os.path.isfile(os.path.join(folder, f))]
+                            if f.lower() != '封面.jpg' and f.lower().endswith(LANDSCAPE_IMAGE_EXTS)
+                            and os.path.isfile(os.path.join(folder, f))]
         if not landscape_images:
             return jsonify({'error': '该风景风格中没有图片'}), 400
     elif not auto_images and (not os.path.isfile(image_path) or not image_path.lower().endswith(LANDSCAPE_IMAGE_EXTS)):
         return jsonify({'error': '请选择有效的背景图片'}), 400
     if music and (not os.path.isfile(music) or not music.lower().endswith(_MUSIC_EXTS)):
         return jsonify({'error': '背景音乐文件不存在'}), 400
-    from cover_library import cover_path
-    transition = os.path.join(TEXTVIDEO_DIR, '书籍封面转场.mp4')
-    if not os.path.isfile(transition):
-        return jsonify({'error': '找不到书籍封面转场视频'}), 400
+    from cover_library import resolve_cover
+    from cover_transition import ROOT as TRANSITION_COVERS
+    if not TRANSITION_COVERS.is_dir() or not any(TRANSITION_COVERS.glob('*.jpg')):
+        return jsonify({'error': '封面转场素材为空，请先准备素材封面'}), 400
     try:
         for story in stories:
-            story['cover'] = str(cover_path(story['source']))
+            story['cover'] = str(resolve_cover(story['source']))
             if not os.path.isfile(story['cover']):
                 return jsonify({'error': f'请先为 {story["source"]} 选择封面'}), 400
     except ValueError as exc:
@@ -2738,7 +2739,7 @@ def voiced_video_generate():
                                                 landscape_images=landscape_images, source=story['source'],
                                                 display_title='\n'.join(filter(None, (story['source'], story['author']))),
                                                 line_subtitles=True, hook_length=len(story['hook']),
-                                                cover=story['cover'], transition=transition,
+                                                cover=story['cover'],
                                                 filename_title=story['hook'])
                 task['outputs'].append(task['output'])
                 task['logs'].append('✅ 生成完成：' + task['output'])

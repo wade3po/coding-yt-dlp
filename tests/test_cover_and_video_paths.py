@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import cover_library
+import cover_transition
 from gen_text_video import _output_paths
 
 
@@ -112,6 +113,33 @@ class OutputPathTests(unittest.TestCase):
     def test_reserved_or_empty_title_uses_fallback(self):
         for title in ('CON', '... ', '，/*'):
             self.assertIn('文字视频_', _output_paths('output', title)[0])
+
+
+class CoverTransitionTests(unittest.TestCase):
+    def test_selection_excludes_current_work_and_never_repeats(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name in ('12_甲.jpg', '13_乙.jpg', '14_丙.jpg'):
+                (Path(directory) / name).touch()
+            result = cover_transition.select_covers(directory, source='《乙》', count=12)
+        self.assertEqual({p.name for p in result}, {'12_甲.jpg', '14_丙.jpg'})
+
+    def test_empty_library_reports_problem(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, '素材不足'):
+                cover_transition.select_covers(directory)
+
+    def test_local_cover_fallback_preserves_explicit_selection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache, library = root / 'cache', root / 'library'
+            cache.mkdir(); library.mkdir()
+            local = library / '13_文化苦旅.jpg'
+            local.touch()
+            with patch.object(cover_library, 'ROOT', cache), patch.object(cover_library, 'TRANSITION_ROOT', library):
+                self.assertEqual(cover_library.resolve_cover('《文化苦旅》'), local)
+                selected = cover_library.cover_path('文化苦旅')
+                selected.touch()
+                self.assertEqual(cover_library.resolve_cover('文化苦旅'), selected)
 
 
 if __name__ == '__main__':

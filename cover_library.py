@@ -17,6 +17,7 @@ import requests
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 ROOT = Path(__file__).resolve().parent / '作品封面库'
+TRANSITION_ROOT = Path(__file__).resolve().parent / '封面转场样片' / '素材封面'
 MAX_BYTES = 12 * 1024 * 1024
 _candidates = {}
 _lock = threading.Lock()
@@ -34,6 +35,17 @@ def normalize_source(source):
 def cover_path(source):
     key = hashlib.sha256(normalize_source(source).encode('utf-8')).hexdigest()
     return ROOT / (key + '.jpg')
+
+
+def resolve_cover(source):
+    """Use an explicitly selected cover first, or a matching local transition cover."""
+    selected = cover_path(source)
+    if selected.is_file():
+        return selected
+    title = normalize_source(source)
+    matches = [p for p in TRANSITION_ROOT.glob('*.jpg')
+               if p.is_file() and p.stem.partition('_')[2] == title]
+    return matches[0] if len(matches) == 1 else selected
 
 
 def _session():
