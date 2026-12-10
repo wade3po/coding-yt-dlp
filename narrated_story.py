@@ -339,6 +339,11 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
                 for subtitle in timeline:
                     if subtitle['start'] < insertion < subtitle['end']:
                         subtitle['end'] = insertion
+                # 把转场后第一条字幕提前到 insertion 处，消除转场后字幕空白
+                for subtitle in timeline:
+                    if float(subtitle['start']) > insertion:
+                        subtitle['start'] = insertion + 0.05
+                        break
             renderer = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                     'skills', 'landscape-reading-video', 'scripts', 'render.py')
             config = {'title': display_title if display_title is not None else source, 'voice': os.path.abspath(audio),
