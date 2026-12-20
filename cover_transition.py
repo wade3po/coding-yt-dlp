@@ -53,7 +53,7 @@ def render_transition(paths, output, ffmpeg, width=720, height=960, fps=30):
                '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(output)]
     process = subprocess.Popen(command, stdin=subprocess.PIPE)
     try:
-        per_cover = fps * .25
+        per_cover = fps * .15
         montage_frames = round(len(cards) * per_cover)
         for frame in range(montage_frames + 24):
             index = min(int(frame / per_cover), len(cards) - 1)
