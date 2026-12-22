@@ -2312,6 +2312,9 @@
                 <div class="card-title">风景风格</div>
                 <select class="url-input" id="vv-style" style="height:40px;font-size:12px"><option value="">正在加载风景素材…</option></select>
                 <p style="font-size:11px;color:var(--text3);margin:8px 0">使用风景素材库中所选文件夹的图片，自动切换并添加镜头运动。</p>
+                <div class="card-title" style="margin-top:14px">封面转场</div>
+                <select class="url-input" id="vv-cover-transition" style="height:40px;font-size:12px" onchange="localStorage.setItem('vv_cover_transition',this.value)"><option value="stack">封面叠放</option><option value="ripple">水滴扩散</option><option value="slide">左右滑动</option></select>
+                <p style="font-size:11px;color:var(--text3);margin:8px 0">批量生成时，每条视频使用所选效果。</p>
                 <div class="card-title" style="margin-top:14px">背景音乐</div>
                 <select class="url-input" id="vv-music" style="height:40px;font-size:12px"><option value="">不加音乐</option></select>
                 <div class="card-title" style="margin-top:14px">文字颜色</div>
@@ -4756,6 +4759,9 @@
     }
 
     async function vvLoadAssets() {
+      const transition = document.getElementById('vv-cover-transition');
+      const savedTransition = localStorage.getItem('vv_cover_transition');
+      if (transition && [...transition.options].some(o => o.value === savedTransition)) transition.value = savedTransition;
       try {
         const res = await fetch('/api/voiced-video/assets');
         const data = await res.json();
@@ -4907,6 +4913,7 @@
     async function vvGenerate() {
       const value = id => document.getElementById(id).value.trim();
       const payload = {input:value('vv-text'), landscape_style:value('vv-style'),
+                       cover_transition_style:value('vv-cover-transition'),
                        music:value('vv-music'), voice:value('vv-voice'), instruction:value('vv-instruction'), out_dir:value('vv-outdir'),
                        text_color:value('vv-color')};
       if (!payload.input || !payload.landscape_style) { toast('请填写文案并选择风景风格', 'err'); return; }

@@ -303,8 +303,11 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
                    color='gold', instruction=DEFAULT_INSTRUCTION, voice=VOICE, log=print,
                    landscape_images=None, source='', line_subtitles=False,
                    hook_length=None, cover=None, transition=None, display_title=None,
-                   filename_title=None):
+                   filename_title=None, cover_transition_style='stack'):
     from voiced_text_video import _duration
+    from cover_transition import STYLES
+    if cover_transition_style not in STYLES:
+        raise ValueError('无效的封面转场效果')
     text = text.strip() if line_subtitles else ' '.join(text.split())
     if not text:
         raise ValueError('请填写文案')
@@ -354,8 +357,9 @@ def generate_story(text, api_key, image, music, out_dir, ffmpeg, auto_images=Tru
                 from cover_transition import render_transition, select_covers
                 selected = select_covers(source=source)
                 generated_transition = os.path.join(work, 'cover-transition.mp4')
-                log(f'📚 随机选取 {len(selected)} 张素材封面，实时生成封面转场')
-                render_transition(selected, generated_transition, ffmpeg)
+                style_name = {'stack': '叠放', 'ripple': '水滴扩散', 'slide': '左右滑动'}[cover_transition_style]
+                log(f'📚 随机选取 {len(selected)} 张素材封面，生成{style_name}转场')
+                render_transition(selected, generated_transition, ffmpeg, style=cover_transition_style)
                 config.update({'transition': generated_transition,
                                'cover': os.path.abspath(cover), 'insert_at': insertion})
                 log('📚 主题后插入书籍转场，当前封面叠在最后并停留2秒')

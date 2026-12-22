@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 ROOT = Path(__file__).resolve().parent / '封面转场样片' / '素材封面'
+STYLES = ('stack', 'ripple', 'slide')
 
 
 def select_covers(directory=ROOT, source='', count=12, rng=None):
@@ -22,10 +23,12 @@ def select_covers(directory=ROOT, source='', count=12, rng=None):
     return (rng or random.SystemRandom()).sample(candidates, min(count, len(candidates)))
 
 
-def render_transition(paths, output, ffmpeg, width=720, height=960, fps=30):
-    """Render the original 12-cover stacking animation with newly selected covers."""
+def render_transition(paths, output, ffmpeg, width=720, height=960, fps=30, style='stack'):
+    """Render a cover montage; the current book is overlaid by the caller."""
     if not paths:
         raise ValueError('没有可用于转场的封面')
+    if style not in STYLES:
+        raise ValueError(f'不支持的封面转场效果: {style}')
     with Image.open(paths[0]) as source:
         background = ImageOps.fit(ImageOps.exif_transpose(source).convert('RGB'), (width, height))
     background = background.filter(ImageFilter.GaussianBlur(40))
@@ -48,27 +51,60 @@ def render_transition(paths, output, ffmpeg, width=720, height=960, fps=30):
         layer = Image.alpha_composite(layer, shadow.filter(ImageFilter.GaussianBlur(9)))
         layer.alpha_composite(card, (pad, pad))
         cards.append(layer.rotate(angles[index % len(angles)], resample=Image.Resampling.BICUBIC, expand=True))
+    if style == 'slide':
+        # A continuous strip keeps the covers moving together, as in the reference.
+        carousel_cards = []
+        for card in cards:
+            card = card.copy()
+            card.thumbnail((round(width * .42), round(height * .67)), Image.Resampling.LANCZOS)
+            carousel_cards.append(card)
     command = [str(ffmpeg), '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24',
                '-s', f'{width}x{height}', '-r', str(fps), '-i', '-', '-an', '-c:v', 'libx264',
                '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(output)]
     process = subprocess.Popen(command, stdin=subprocess.PIPE)
     try:
-        per_cover = fps * .15
+        per_cover = fps * {'stack': .15, 'ripple': .65, 'slide': .52}[style]
         montage_frames = round(len(cards) * per_cover)
         for frame in range(montage_frames + 24):
+            if style == 'slide':
+                image = background.copy()
+                # Start and end gently while retaining a continuous motion in between.
+                t = min(1.0, frame / max(1, montage_frames - round(fps * .35)))
+                eased = t * t * (3 - 2 * t)
+                spacing = width * .40
+                center = eased * (len(cards) - 1) * spacing
+                for j, card in enumerate(carousel_cards):
+                    x = round(width / 2 + j * spacing - center - card.width / 2)
+                    y = (height - card.height) // 2
+                    if -card.width < x < width:
+                        image.alpha_composite(card, (x, y))
+                process.stdin.write(cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR).tobytes())
+                continue
             index = min(int(frame / per_cover), len(cards) - 1)
-            entering = frame - math.ceil(index * per_cover) if frame < montage_frames else 5
+            entering = frame - math.ceil(index * per_cover) if frame < montage_frames else per_cover
+            progress = min(1.0, max(0.0, entering / max(1, per_cover * .8)))
+            progress = progress * progress * (3 - 2 * progress)
             image = background.copy()
             for j in range(max(0, index - 4), index + 1):
-                depth = index - j
-                dx, dy = positions[j % len(positions)]
+                depth = index - j if style == 'stack' else 0
+                dx, dy = positions[j % len(positions)] if style == 'stack' else (0, 0)
                 x = (width - cards[j].width) // 2 + dx - depth * 5
                 y = (height - cards[j].height) // 2 + dy - depth * 4
-                if j == index and entering < 5:
+                if j == index and style == 'stack' and entering < 5:
                     remaining = (5 - entering) / 5
                     x += round(45 * remaining * remaining)
                     y -= round(15 * remaining * remaining)
-                image.alpha_composite(cards[j], (x, y))
+                if j == index and style == 'ripple' and progress < 1:
+                    card = cards[j].copy()
+                    mask = Image.new('L', card.size)
+                    radius = math.hypot(*card.size) * progress / 2
+                    cx, cy = card.width / 2, card.height / 2
+                    ImageDraw.Draw(mask).ellipse((cx-radius, cy-radius, cx+radius, cy+radius), fill=255)
+                    mask = mask.filter(ImageFilter.GaussianBlur(max(1, width / 35)))
+                    card.putalpha(Image.fromarray(cv2.multiply(np.asarray(card.getchannel('A')), np.asarray(mask), scale=1/255)))
+                    image.alpha_composite(card, (x, y))
+                else:
+                    image.alpha_composite(cards[j], (x, y))
             process.stdin.write(cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR).tobytes())
     finally:
         process.stdin.close()

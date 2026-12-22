@@ -2684,6 +2684,10 @@ def voiced_video_generate():
     instruction = str(data.get('instruction', '') or '').strip() or (DEFAULT_INSTRUCTION if voice in VOICES else None)
     auto_images = data.get('auto_images', False) is True
     style = str(data.get('landscape_style', '')).strip()
+    from cover_transition import STYLES
+    cover_transition_style = data.get('cover_transition_style', 'stack')
+    if cover_transition_style not in STYLES:
+        return jsonify({'error': '无效的封面转场效果'}), 400
     text_color = data.get('text_color', 'gold')
     if not key:
         return jsonify({'error': '请在项目 .env 文件中填写 DASHSCOPE_API_KEY'}), 400
@@ -2740,6 +2744,7 @@ def voiced_video_generate():
                                                 display_title='\n'.join(filter(None, (story['source'], story['author']))),
                                                 line_subtitles=True, hook_length=len(story['hook']),
                                                 cover=story['cover'],
+                                                cover_transition_style=cover_transition_style,
                                                 filename_title=story['hook'])
                 task['outputs'].append(task['output'])
                 task['logs'].append('✅ 生成完成：' + task['output'])
